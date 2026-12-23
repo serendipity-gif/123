@@ -8,13 +8,16 @@ import { FavoriteList } from './pages/FavoriteList'
 import { Home } from './pages/Home'
 import { ModeSelect } from './pages/ModeSelect'
 import { Quiz } from './pages/Quiz'
+import { SearchResults } from './pages/SearchResults'
 import { WrongBookList } from './pages/WrongBookList'
+import type { SearchRecord } from './search'
 import type { QuizMode, QuizSource } from './types'
 import './App.css'
 
 type View =
   | { name: 'home' }
   | { name: 'banks' }
+  | { name: 'search'; query: string }
   | { name: 'create' }
   | { name: 'mode'; bankId: string }
   | { name: 'manage'; bankId: string; from: 'banks' | 'mode' }
@@ -28,8 +31,10 @@ type View =
       mode: QuizMode
       resume: boolean
       source: QuizSource
-      from: 'mode' | 'home' | 'favorite'
+      from: 'mode' | 'home' | 'favorite' | 'search'
       restartId: number
+      practiceQuestionId?: string
+      searchQuery?: string
     }
 
 export default function App() {
@@ -59,6 +64,41 @@ export default function App() {
         onCreate={() => setView({ name: 'create' })}
         onOpen={(bank) => setView({ name: 'mode', bankId: bank.id })}
         onManage={(bank) => setView({ name: 'manage', bankId: bank.id, from: 'banks' })}
+        onSearchQuestion={(record) =>
+          setView({
+            name: 'quiz',
+            bankId: record.question.bankId,
+            mode: 'sequential',
+            resume: false,
+            source: 'practice',
+            from: 'search',
+            restartId: 0,
+            practiceQuestionId: record.question.id,
+          })
+        }
+        onSearchResults={(query) => setView({ name: 'search', query })}
+      />
+    )
+  }
+
+  if (view.name === 'search') {
+    return (
+      <SearchResults
+        query={view.query}
+        onBack={() => setView({ name: 'banks' })}
+        onOpenQuestion={(record: SearchRecord) =>
+          setView({
+            name: 'quiz',
+            bankId: record.question.bankId,
+            mode: 'sequential',
+            resume: false,
+            source: 'practice',
+            from: 'search',
+            restartId: 0,
+            practiceQuestionId: record.question.id,
+            searchQuery: view.query,
+          })
+        }
       />
     )
   }
@@ -158,18 +198,23 @@ export default function App() {
 
   return (
     <Quiz
-      key={`${view.bankId}-${view.source}-${view.mode}-${view.restartId}`}
+      key={`${view.bankId}-${view.source}-${view.mode}-${view.restartId}-${view.practiceQuestionId ?? ''}`}
       bankId={view.bankId}
       mode={view.mode}
       resume={view.resume}
       source={view.source}
+      practiceQuestionId={view.practiceQuestionId}
       onBack={() =>
         setView(
-          view.source === 'wrong'
-            ? { name: 'wrong-mode', bankId: view.bankId, from: view.from === 'favorite' ? 'home' : view.from }
-            : view.source === 'favorite'
-              ? { name: 'favorite-bank', bankId: view.bankId }
-              : { name: 'mode', bankId: view.bankId },
+          view.source === 'practice'
+            ? view.searchQuery !== undefined
+              ? { name: 'search', query: view.searchQuery }
+              : { name: 'banks' }
+            : view.source === 'wrong'
+              ? { name: 'wrong-mode', bankId: view.bankId, from: view.from === 'favorite' || view.from === 'search' ? 'home' : view.from }
+              : view.source === 'favorite'
+                ? { name: 'favorite-bank', bankId: view.bankId }
+                : { name: 'mode', bankId: view.bankId },
         )
       }
       onHome={() => setView({ name: 'home' })}

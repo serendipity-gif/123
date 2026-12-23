@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { Bank, FavoriteEntry, Note, Question, QuestionType, QuizSession, QuizSource, WrongBookEntry } from './types'
+import type { AnswerState, Bank, FavoriteEntry, Note, Question, QuestionType, QuizSession, QuizSource, WrongBookEntry } from './types'
 import { QUESTION_TYPES } from './types'
 
 interface QuizDB extends DBSchema {
@@ -31,10 +31,15 @@ interface QuizDB extends DBSchema {
     value: FavoriteEntry
     indexes: { 'by-bank': string }
   }
+  answerstate: {
+    key: string
+    value: AnswerState
+    indexes: { 'by-bank': string }
+  }
 }
 
 const DB_NAME = 'offline-personal-quiz'
-const DB_VERSION = 3
+const DB_VERSION = 4
 
 let dbPromise: Promise<IDBPDatabase<QuizDB>> | null = null
 
@@ -63,6 +68,10 @@ function getDb() {
         if (!db.objectStoreNames.contains('favorites')) {
           const favorites = db.createObjectStore('favorites', { keyPath: 'questionId' })
           favorites.createIndex('by-bank', 'bankId')
+        }
+        if (!db.objectStoreNames.contains('answerstate')) {
+          const answerstate = db.createObjectStore('answerstate', { keyPath: 'questionId' })
+          answerstate.createIndex('by-bank', 'bankId')
         }
       },
     })
@@ -105,7 +114,7 @@ export async function renameBank(id: string, name: string): Promise<void> {
 
 export async function deleteBank(id: string): Promise<void> {
   const db = await getDb()
-  const tx = db.transaction(['banks', 'questions', 'notes', 'sessions', 'wrongbook', 'favorites'], 'readwrite')
+  const tx = db.transaction(['banks', 'questions', 'notes', 'sessions', 'wrongbook', 'favorites', 'answerstate'], 'readwrite')
   const questions = await tx.objectStore('questions').index('by-bank').getAll(id)
   await Promise.all(questions.map((question) => tx.objectStore('questions').delete(question.id)))
   const notes = await tx.objectStore('notes').index('by-bank').getAll(id)
@@ -114,6 +123,8 @@ export async function deleteBank(id: string): Promise<void> {
   await Promise.all(wrong.map((entry) => tx.objectStore('wrongbook').delete(entry.questionId)))
   const favorites = await tx.objectStore('favorites').index('by-bank').getAll(id)
   await Promise.all(favorites.map((entry) => tx.objectStore('favorites').delete(entry.questionId)))
+  const states = await tx.objectStore('answerstate').index('by-bank').getAll(id)
+  await Promise.all(states.map((entry) => tx.objectStore('answerstate').delete(entry.questionId)))
   await tx.objectStore('sessions').delete(id)
   await tx.objectStore('sessions').delete(wrongSessionKey(id))
   await tx.objectStore('sessions').delete(favoriteSessionKey(id))
@@ -181,11 +192,12 @@ export async function deleteQuestion(id: string): Promise<void> {
   const db = await getDb()
   const question = await db.get('questions', id)
   if (!question) return
-  const tx = db.transaction(['questions', 'notes', 'sessions', 'banks', 'wrongbook', 'favorites'], 'readwrite')
+  const tx = db.transaction(['questions', 'notes', 'sessions', 'banks', 'wrongbook', 'favorites', 'answerstate'], 'readwrite')
   await tx.objectStore('questions').delete(id)
   await tx.objectStore('notes').delete(id)
   await tx.objectStore('wrongbook').delete(id)
   await tx.objectStore('favorites').delete(id)
+  await tx.objectStore('answerstate').delete(id)
   for (const sessionKey of [question.bankId, wrongSessionKey(question.bankId), favoriteSessionKey(question.bankId)]) {
     const session = await tx.objectStore('sessions').get(sessionKey)
     if (!session) continue
@@ -242,6 +254,7 @@ export async function saveDraftNotes(
 export function sessionKey(bankId: string, source: QuizSource = 'bank'): string {
   if (source === 'wrong') return wrongSessionKey(bankId)
   if (source === 'favorite') return favoriteSessionKey(bankId)
+  if (source === 'practice') return `practice:${bankId}`
   return bankId
 }
 
@@ -254,12 +267,14 @@ function favoriteSessionKey(bankId: string): string {
 }
 
 export async function getSession(bankId: string, source: QuizSource = 'bank'): Promise<QuizSession | undefined> {
+  if (source === 'practice') return undefined
   const db = await getDb()
   const session = await db.get('sessions', sessionKey(bankId, source))
   return session ? { ...session, bankId } : undefined
 }
 
 export async function saveSession(session: QuizSession, source: QuizSource = 'bank'): Promise<void> {
+  if (source === 'practice') return
   const db = await getDb()
   await db.put('sessions', {
     ...session,
@@ -347,4 +362,41 @@ export async function listFavoriteBanks(): Promise<Array<Bank & { favoriteCount:
     if (favoriteCount > 0) result.push({ ...bank, favoriteCount })
   }
   return result
+}
+
+export async function listAllQuestions(): Promise<Question[]> {
+  const db = await getDb()
+  return db.getAll('questions')
+}
+
+export async function listAllNotes(): Promise<Note[]> {
+  const db = await getDb()
+  return db.getAll('notes')
+}
+
+export async function listAnswerStates(): Promise<AnswerState[]> {
+  const db = await getDb()
+  return db.getAll('answerstate')
+}
+
+export async function saveAnswerState(state: AnswerState): Promise<void> {
+  const db = await getDb()
+  await db.put('answerstate', state)
+}
+
+export async function listAllFavoriteIds(): Promise<Set<string>> {
+  const db = await getDb()
+  const entries = await db.getAll('favorites')
+  return new Set(entries.map((entry) => entry.questionId))
+}
+
+export async function listAllWrongIds(): Promise<Set<string>> {
+  const db = await getDb()
+  const entries = await db.getAll('wrongbook')
+  return new Set(entries.map((entry) => entry.questionId))
+}
+
+export async function listAllSessions(): Promise<QuizSession[]> {
+  const db = await getDb()
+  return db.getAll('sessions')
 }

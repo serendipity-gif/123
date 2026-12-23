@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ImageCrop } from './ImageCrop'
 import { QuestionEditor } from './QuestionEditor'
@@ -14,7 +14,15 @@ interface QuestionIntakeProps {
   onConfirm: (drafts: DraftQuestion[]) => void | Promise<void>
 }
 
+function markLowConfidence(draft: DraftQuestion): DraftQuestion {
+  const uncertainFields = draft.uncertainFields.includes('manual')
+    ? draft.uncertainFields
+    : [...draft.uncertainFields, 'manual']
+  return { ...draft, needsReview: true, uncertainFields }
+}
+
 export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: QuestionIntakeProps) {
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
   const [files, setFiles] = useState<File[]>([])
   const [crops, setCrops] = useState<Array<CropRect | undefined>>([])
   const [cropIndex, setCropIndex] = useState(0)
@@ -29,9 +37,15 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
   const [confirmUncertain, setConfirmUncertain] = useState(false)
 
   const uncertainCount = useMemo(
-    () => drafts.filter((item) => item.uncertainFields.length > 0).length,
+    () => drafts.filter((item) => item.needsReview || item.uncertainFields.length > 0).length,
     [drafts],
   )
+
+  function applyFiles(next: File[]) {
+    setFiles(next)
+    setCrops(next.map(() => undefined))
+    setError('')
+  }
 
   async function runOcr(nextCrops: Array<CropRect | undefined>) {
     setBusy(true)
@@ -41,13 +55,34 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
         const pct = Math.round((info.progress || 0) * 100)
         setProgress(`正在本地处理第 ${info.imageIndex + 1}/${info.imageCount} 张（${info.status} ${pct}%）`)
       })
-      const parsed = recognized.flatMap((page, index) => parseOcrPage(page, index))
+      const parsed: DraftQuestion[] = []
+      recognized.forEach((page, index) => {
+        if (page.error) return
+        const items = parseOcrPage(page, index)
+        if (!items.length) {
+          const draft = emptyDraft()
+          draft.sourceImageIndex = index
+          draft.needsReview = true
+          draft.uncertainFields = ['stem', 'manual']
+          draft.rawText = page.rawText
+          parsed.push(draft)
+          return
+        }
+        for (const item of items) {
+          parsed.push(page.confidence < 0.6 ? markLowConfidence(item) : item)
+        }
+      })
       setPages(recognized)
       setDrafts(parsed)
       setActiveImage(0)
       setStep('review')
-      if (!parsed.length) {
+      const failed = recognized.filter((page) => page.error).length
+      if (!parsed.length && failed === recognized.length) {
+        setError('所选图片都未能识别。失败图片已单独标记，请对照原图手动补题。')
+      } else if (!parsed.length) {
         setError('没有识别出可用题目。系统不会编造题目或答案，请对照原图手动添加。')
+      } else if (failed) {
+        setError(`有 ${failed} 张图片识别失败，已单独标记，其余结果仍可核对保存。`)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '本地识别失败，请重试或改为手动录入。')
@@ -85,10 +120,6 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
     }
   }
 
-  const visibleDrafts = pages.length
-    ? drafts.filter((item) => item.sourceImageIndex === activeImage)
-    : drafts
-
   return (
     <section className={step === 'review' ? 'wide-block' : ''}>
       <header className="topbar">
@@ -120,17 +151,37 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
           <label className="field">
             <span>上传题目图片（可多张，本地 OCR，不联网）</span>
             <input
+              ref={fileInputRef}
               type="file"
               accept="image/*"
               multiple
               onChange={(event) => {
-                const next = Array.from(event.target.files ?? [])
-                setFiles(next)
-                setCrops(next.map(() => undefined))
+                applyFiles(Array.from(event.target.files ?? []))
+                event.target.value = ''
               }}
             />
           </label>
-          {files.length > 0 && <p className="muted">已选择 {files.length} 张图片</p>}
+          {files.length > 0 && (
+            <>
+              <p className="muted">已选择 {files.length} 张图片</p>
+              <ul className="file-pick-list">
+                {files.map((file, index) => (
+                  <li key={`${file.name}-${index}`}>
+                    <span>
+                      {index + 1}. {file.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn tiny ghost"
+                      onClick={() => applyFiles(files.filter((_, fileIndex) => fileIndex !== index))}
+                    >
+                      移除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
           <p className="hint">
             识别前可框选题目区域。系统会预处理图片、过滤状态栏和广告，并把选项、正确答案、用户选择分开。无法确定的内容会标记为待人工确认。
           </p>
@@ -146,6 +197,9 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               }}
             >
               下一步：框选或识别
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+              重新选择
             </button>
             <button type="button" className="btn" onClick={() => setStep('choose')}>
               返回选择
@@ -181,7 +235,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
       {step === 'review' && (
         <>
           <div className="panel">
-            <p className="hint">左侧为原图，右侧为解析结果。请核对题型、题干、选项和正确答案后再确认。</p>
+            <p className="hint">左侧为原图，右侧为全部识别结果。请核对题型、题干、选项和正确答案后再确认。确认后会一次性写入当前题库。</p>
             {uncertainCount > 0 && (
               <p className="warn-text">有 {uncertainCount} 道题待人工确认，保存前请检查。</p>
             )}
@@ -201,13 +255,17 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
                         onClick={() => setActiveImage(index)}
                       >
                         图 {index + 1}
+                        {page.error ? ' · 失败' : ''}
                       </button>
                     ))}
                   </div>
                   <img src={pages[activeImage].originalUrl} alt={`原图 ${activeImage + 1}`} />
+                  {pages[activeImage].error && (
+                    <p className="error">图 {activeImage + 1} 识别失败：{pages[activeImage].error}。已单独标记，不影响其他图片。</p>
+                  )}
                   <details className="raw-ocr">
                     <summary>识别原文</summary>
-                    <pre>{pages[activeImage].rawText}</pre>
+                    <pre>{pages[activeImage].rawText || '（无识别原文）'}</pre>
                   </details>
                 </>
               ) : (
@@ -215,11 +273,23 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               )}
             </aside>
             <div className="ocr-parsed">
-              {visibleDrafts.map((draft, index) => (
+              {pages.some((page) => page.error) && (
+                <div className="panel">
+                  {pages.map((page, index) =>
+                    page.error ? (
+                      <p key={`${page.fileName}-fail-${index}`} className="error">
+                        图 {index + 1}（{page.fileName}）识别失败，已单独标记。
+                      </p>
+                    ) : null,
+                  )}
+                </div>
+              )}
+              {drafts.map((draft, index) => (
                 <div key={draft.id}>
                   <p className="muted">
+                    {pages.length ? `图 ${draft.sourceImageIndex + 1} · ` : ''}
                     识别题型：{draft.type === 'choice' ? (draft.multiple ? '多选题' : '单选题') : TYPE_LABEL[draft.type]}
-                    {draft.needsReview ? ' · 待人工确认' : ''}
+                    {draft.needsReview || draft.uncertainFields.length ? ' · 待确认' : ''}
                   </p>
                   <QuestionEditor
                     indexLabel={`第 ${index + 1} 题`}

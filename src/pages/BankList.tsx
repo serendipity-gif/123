@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { QuestionSearch } from '../components/QuestionSearch'
 import { countQuestions, deleteBank, listBanks, renameBank } from '../db'
+import type { SearchRecord } from '../search'
 import type { Bank } from '../types'
 
 interface BankListProps {
@@ -8,9 +10,11 @@ interface BankListProps {
   onOpen: (bank: Bank) => void
   onManage: (bank: Bank) => void
   onCreate: () => void
+  onSearchQuestion: (record: SearchRecord) => void
+  onSearchResults: (query: string) => void
 }
 
-export function BankList({ onBack, onOpen, onManage, onCreate }: BankListProps) {
+export function BankList({ onBack, onOpen, onManage, onCreate, onSearchQuestion, onSearchResults }: BankListProps) {
   const [banks, setBanks] = useState<Bank[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -42,6 +46,7 @@ export function BankList({ onBack, onOpen, onManage, onCreate }: BankListProps) 
           新建
         </button>
       </header>
+      <QuestionSearch banks={banks} onOpenQuestion={onSearchQuestion} onOpenResults={onSearchResults} />
       {banks.length === 0 ? (
         <section className="empty">
           <p>还没有题库。先新建一个，再开始答题。</p>

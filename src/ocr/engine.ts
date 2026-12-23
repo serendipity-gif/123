@@ -89,46 +89,79 @@ export async function recognizeImages(
   crops: Array<CropRect | undefined>,
   onProgress?: (progress: OcrProgress) => void,
 ): Promise<OcrPage[]> {
-  const worker = await getWorker(onProgress, 0, files.length)
   const pages: OcrPage[] = []
+  let worker: Worker | null = null
+  try {
+    worker = await getWorker(onProgress, 0, files.length)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : '本地识别引擎启动失败'
+    return files.map((file) => ({
+      fileName: file.name,
+      originalUrl: URL.createObjectURL(file),
+      previewUrl: '',
+      width: 0,
+      height: 0,
+      lines: [],
+      rawText: '',
+      confidence: 0,
+      error: message,
+    }))
+  }
+
+  if (!worker) return pages
+
   for (let i = 0; i < files.length; i += 1) {
     onProgress?.({ status: 'preprocess', progress: 0, imageIndex: i, imageCount: files.length })
-    const source = crops[i] ? await cropBlob(files[i], crops[i]!) : files[i]
-    const first = await ocrBlob(worker, source)
-    let chosen = first
+    try {
+      const source = crops[i] ? await cropBlob(files[i], crops[i]!) : files[i]
+      const first = await ocrBlob(worker, source)
+      let chosen = first
 
-    const band = findQuestionBand(first.lines, first.height)
-    if (band) {
-      onProgress?.({ status: 'recrop', progress: 0.4, imageIndex: i, imageCount: files.length })
-      const image = await createImageBitmap(source)
-      const scaleY = image.height / first.height
-      const crop: CropRect = {
-        x: 0,
-        y: Math.max(0, band.y0 * scaleY),
-        width: image.width,
-        height: Math.min(image.height, (band.y1 - band.y0) * scaleY),
-      }
-      image.close()
-      const cropped = await cropBlob(source, crop)
-      const second = await ocrBlob(worker, cropped)
-      if (/计算公式|正确答案|您选择|[（(]/.test(second.text)) {
-        chosen = {
-          ...second,
-          originalUrl: first.originalUrl,
+      const band = findQuestionBand(first.lines, first.height)
+      if (band) {
+        onProgress?.({ status: 'recrop', progress: 0.4, imageIndex: i, imageCount: files.length })
+        const image = await createImageBitmap(source)
+        const scaleY = image.height / first.height
+        const crop: CropRect = {
+          x: 0,
+          y: Math.max(0, band.y0 * scaleY),
+          width: image.width,
+          height: Math.min(image.height, (band.y1 - band.y0) * scaleY),
+        }
+        image.close()
+        const cropped = await cropBlob(source, crop)
+        const second = await ocrBlob(worker, cropped)
+        if (/计算公式|正确答案|您选择|[（(]/.test(second.text)) {
+          chosen = {
+            ...second,
+            originalUrl: first.originalUrl,
+          }
         }
       }
-    }
 
-    pages.push({
-      fileName: files[i].name,
-      originalUrl: first.originalUrl,
-      previewUrl: chosen.previewUrl,
-      width: chosen.width,
-      height: chosen.height,
-      lines: chosen.lines,
-      rawText: chosen.text,
-      confidence: chosen.confidence,
-    })
+      pages.push({
+        fileName: files[i].name,
+        originalUrl: first.originalUrl,
+        previewUrl: chosen.previewUrl,
+        width: chosen.width,
+        height: chosen.height,
+        lines: chosen.lines,
+        rawText: chosen.text,
+        confidence: chosen.confidence,
+      })
+    } catch (err) {
+      pages.push({
+        fileName: files[i].name,
+        originalUrl: URL.createObjectURL(files[i]),
+        previewUrl: '',
+        width: 0,
+        height: 0,
+        lines: [],
+        rawText: '',
+        confidence: 0,
+        error: err instanceof Error ? err.message : '这张图片识别失败',
+      })
+    }
     onProgress?.({ status: 'recognized', progress: 1, imageIndex: i, imageCount: files.length })
   }
   return pages

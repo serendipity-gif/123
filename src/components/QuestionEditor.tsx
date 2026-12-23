@@ -12,14 +12,28 @@ export function QuestionEditor({ value, onChange, onRemove, indexLabel }: Questi
   const uncertain = new Set(value.uncertainFields)
 
   function patch(partial: Partial<DraftQuestion>) {
-    onChange({ ...value, ...partial, uncertainFields: value.uncertainFields.filter((field) => {
+    const uncertainFields = value.uncertainFields.filter((field) => {
       if (field === 'stem' && partial.stem !== undefined) return false
       if (field === 'type' && partial.type !== undefined) return false
       if (field === 'options' && partial.options !== undefined) return false
       if (field === 'answer' && (partial.correctKeys || partial.correctBool !== undefined || partial.referenceAnswer !== undefined || partial.pairs)) return false
       if (field === 'pairs' && partial.pairs !== undefined) return false
       return true
-    }) })
+    })
+    onChange({
+      ...value,
+      ...partial,
+      uncertainFields,
+      needsReview: partial.needsReview ?? uncertainFields.length > 0,
+    })
+  }
+
+  function togglePending() {
+    if (value.needsReview || value.uncertainFields.length) {
+      onChange({ ...value, needsReview: false, uncertainFields: [] })
+      return
+    }
+    onChange({ ...value, needsReview: true, uncertainFields: [...value.uncertainFields, 'manual'] })
   }
 
   function setType(type: QuestionType) {
@@ -27,12 +41,17 @@ export function QuestionEditor({ value, onChange, onRemove, indexLabel }: Questi
   }
 
   return (
-    <article className={`editor-card ${value.uncertainFields.length ? 'needs-review' : ''}`}>
+    <article className={`editor-card ${value.needsReview || value.uncertainFields.length ? 'needs-review' : ''}`}>
       <header className="editor-head">
         <strong>{indexLabel ?? '题目'}</strong>
-        {value.uncertainFields.length > 0 && (
-          <span className="badge warn">待人工确认：{value.uncertainFields.map(fieldLabel).join('、')}</span>
+        {(value.needsReview || value.uncertainFields.length > 0) && (
+          <span className="badge warn">
+            待确认{value.uncertainFields.length ? `：${value.uncertainFields.map(fieldLabel).join('、')}` : ''}
+          </span>
         )}
+        <button type="button" className="btn tiny" onClick={togglePending}>
+          {value.needsReview || value.uncertainFields.length ? '取消待确认' : '标记待确认'}
+        </button>
         {onRemove && (
           <button type="button" className="btn tiny danger" onClick={onRemove}>
             删除题目
@@ -262,6 +281,7 @@ function fieldLabel(field: string): string {
     answer: '答案',
     pairs: '配对',
     userAnswer: '用户选择',
+    manual: '人工标记',
   }
   return map[field] ?? field
 }

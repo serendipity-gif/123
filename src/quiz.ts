@@ -1,4 +1,4 @@
-import { QUESTION_TYPES, type Question, type QuestionType, type QuizMode, type UserAnswer } from './types'
+import { QUESTION_TYPES, type AnswerCardStatus, type Question, type QuestionType, type QuizMode, type UserAnswer } from './types'
 
 export function questionsInDisplayOrder(questions: Question[]): Question[] {
   return [...questions].sort((a, b) => {
@@ -138,6 +138,18 @@ export function summarizeByType(
       accuracy: stats.accuracy,
     }
   }).filter((item) => item.total > 0)
+}
+
+export function answerCardStatus(
+  question: Question | undefined,
+  submitted: boolean,
+  answer: UserAnswer | undefined,
+): AnswerCardStatus {
+  if (!submitted || !question) return 'unanswered'
+  const result = isAnswerCorrect(question, answer)
+  if (result === true) return 'correct'
+  if (result === false) return 'wrong'
+  return 'unanswered'
 }
 
 export function sessionStats(

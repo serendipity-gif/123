@@ -35,4 +35,5 @@ export interface OcrPage {
   lines: OcrLine[]
   rawText: string
   confidence: number
+  error?: string
 }

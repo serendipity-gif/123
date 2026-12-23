@@ -14,10 +14,12 @@ import {
   listWrongQuestionIds,
   removeFavorite,
   removeWrongQuestion,
+  saveAnswerState,
   saveNote,
   saveSession,
 } from '../db'
 import {
+  answerCardStatus,
   buildQuizOrder,
   clampNote,
   countChars,
@@ -43,12 +45,13 @@ interface QuizProps {
   mode: QuizMode
   resume: boolean
   source?: QuizSource
+  practiceQuestionId?: string
   onBack: () => void
   onHome: () => void
   onRestart: () => void
 }
 
-export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, onRestart }: QuizProps) {
+export function Quiz({ bankId, mode, resume, source = 'bank', practiceQuestionId, onBack, onHome, onRestart }: QuizProps) {
   const [bank, setBank] = useState<Bank | null>(null)
   const [questions, setQuestions] = useState<Record<string, Question>>({})
   const [session, setSession] = useState<QuizSession | null>(null)
@@ -76,6 +79,20 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
       for (const item of list) map[item.id] = item
       setBank(nextBank ?? null)
       setQuestions(map)
+
+      if (source === 'practice') {
+        const questionIds = practiceQuestionId && map[practiceQuestionId] ? [practiceQuestionId] : []
+        setSession({
+          bankId,
+          mode,
+          questionIds,
+          currentIndex: 0,
+          answers: {},
+          submitted: {},
+          updatedAt: Date.now(),
+        })
+        return
+      }
 
       const scopedIds =
         source === 'wrong'
@@ -107,7 +124,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
       setSession(nextSession)
       await saveSession(nextSession, source)
     })()
-  }, [bankId, mode, resume, source])
+  }, [bankId, mode, resume, source, practiceQuestionId])
 
   useEffect(() => {
     if (!currentId) {
@@ -141,7 +158,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
     return session.questionIds.map((id, index) => ({
       index,
       type: questions[id]?.type ?? 'choice',
-      submitted: Boolean(session.submitted[id]),
+      status: answerCardStatus(questions[id], Boolean(session.submitted[id]), session.answers[id]),
     }))
   }, [session, questions])
 
@@ -152,6 +169,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
 
   async function persist(next: QuizSession) {
     setSession(next)
+    if (source === 'practice') return
     await saveSession(next, source)
   }
 
@@ -179,11 +197,19 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
     }
     const lastQuestion = session.currentIndex === session.questionIds.length - 1
     void persist(nextSession).then(async () => {
-      const result = isAnswerCorrect(question, currentAnswer)
-      if (source === 'wrong') {
-        if (result === true) await removeWrongQuestion(question.id)
-      } else if (result === false) {
-        await addWrongQuestion(question.id, bankId)
+      if (source !== 'practice') {
+        await saveAnswerState({
+          questionId: question.id,
+          bankId,
+          status: answerCardStatus(question, true, currentAnswer),
+          updatedAt: Date.now(),
+        })
+        const result = isAnswerCorrect(question, currentAnswer)
+        if (source === 'wrong') {
+          if (result === true) await removeWrongQuestion(question.id)
+        } else if (result === false) {
+          await addWrongQuestion(question.id, bankId)
+        }
       }
       if (lastQuestion) {
         setGridOpen(true)
@@ -263,7 +289,13 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
           <span />
         </header>
         <p>
-          {source === 'wrong' ? '错题本暂无题目。' : source === 'favorite' ? '收藏题目暂无题目。' : '本题库暂无题目。'}
+          {source === 'wrong'
+            ? '错题本暂无题目。'
+            : source === 'favorite'
+              ? '收藏题目暂无题目。'
+              : source === 'practice'
+                ? '未找到这道练习题。'
+                : '本题库暂无题目。'}
         </p>
       </main>
     )
@@ -280,7 +312,13 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
   const stemText =
     question.type === 'choice' ? `${question.stem}（${question.multiple ? '多选题' : '单选题'}）` : question.stem
   const quizTitle =
-    source === 'wrong' ? `${bank.name} · 错题本` : source === 'favorite' ? `${bank.name} · 收藏题目` : bank.name
+    source === 'wrong'
+      ? `${bank.name} · 错题本`
+      : source === 'favorite'
+        ? `${bank.name} · 收藏题目`
+        : source === 'practice'
+          ? `${bank.name} · 搜索练习`
+          : bank.name
 
   if (summaryOpen) {
     const correct = session.questionIds.filter((id) => {
@@ -308,7 +346,9 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
         </button>
         <div className="quiz-title">
           <h2>{quizTitle}</h2>
-          <small>{mode === 'sequential' ? '顺序答题' : '乱序答题'}</small>
+          <small>
+            {source === 'practice' ? '搜索练习，不记录进度' : mode === 'sequential' ? '顺序答题' : '乱序答题'}
+          </small>
         </div>
         <button type="button" className="progress-btn" onClick={() => setGridOpen(true)}>
           第 {index + 1} 题 / 共 {total} 题

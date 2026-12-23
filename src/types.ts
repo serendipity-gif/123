@@ -59,7 +59,16 @@ export type UserAnswer =
   | { kind: 'matching'; mapping: Record<string, string> }
   | { kind: 'description'; text: string }
 
-export type QuizSource = 'bank' | 'wrong' | 'favorite'
+export type QuizSource = 'bank' | 'wrong' | 'favorite' | 'practice'
+
+export type AnswerCardStatus = 'unanswered' | 'correct' | 'wrong'
+
+export interface AnswerState {
+  questionId: string
+  bankId: string
+  status: AnswerCardStatus
+  updatedAt: number
+}
 
 export interface QuizSession {
   bankId: string
