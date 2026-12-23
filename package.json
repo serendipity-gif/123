@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "postinstall": "node scripts/copy-ocr-assets.mjs",
-    "dev": "vite",
+    "dev": "vite --host localhost --port 5174 --strictPort",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview --host localhost --port 5174 --strictPort"
   },
   "dependencies": {
     "idb": "^8.0.4",

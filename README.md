@@ -9,7 +9,9 @@ npm install
 npm run dev
 ```
 
-浏览器打开 `http://localhost:5173`。
+浏览器打开 `http://localhost:5174`。开发服务和预览都固定使用这个端口；如果 5174 已被占用，会直接失败，不会改用其他端口。题库保存在该地址的浏览器本地存储中，请始终用 `http://localhost:5174` 打开，不要改用 `5173` 或其他端口。
+
+Windows 也可双击 `start.bat`，它会启动开发服务并打开 `http://localhost:5174`。
 
 生产构建：
 
@@ -17,6 +19,8 @@ npm run dev
 npm run build
 npm run preview
 ```
+
+预览同样打开 `http://localhost:5174`。
 
 ## 功能
 
