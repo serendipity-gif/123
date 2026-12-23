@@ -1,0 +1,342 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { NumberGrid } from '../components/NumberGrid'
+import { getBank, getNote, getSession, listQuestions, saveNote, saveSession } from '../db'
+import { buildQuizOrder, clampNote, countChars, emptyAnswer, formatCorrectAnswer } from '../quiz'
+import {
+  TYPE_LABEL,
+  type Bank,
+  type Question,
+  type QuizMode,
+  type QuizSession,
+  type UserAnswer,
+} from '../types'
+
+interface QuizProps {
+  bankId: string
+  mode: QuizMode
+  resume: boolean
+  onBack: () => void
+}
+
+export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
+  const [bank, setBank] = useState<Bank | null>(null)
+  const [questions, setQuestions] = useState<Record<string, Question>>({})
+  const [session, setSession] = useState<QuizSession | null>(null)
+  const [note, setNote] = useState('')
+  const [noteStatus, setNoteStatus] = useState('')
+  const [gridOpen, setGridOpen] = useState(false)
+  const [rightOrder, setRightOrder] = useState<string[]>([])
+  const saveTimer = useRef<number | null>(null)
+
+  const currentId = session?.questionIds[session.currentIndex]
+  const question = currentId ? questions[currentId] : undefined
+  const submitted = Boolean(currentId && session?.submitted[currentId])
+  const answer = currentId && session ? session.answers[currentId] ?? emptyAnswer(question?.type ?? 'choice') : undefined
+
+  useEffect(() => {
+    void (async () => {
+      const nextBank = await getBank(bankId)
+      const list = await listQuestions(bankId)
+      const map: Record<string, Question> = {}
+      for (const item of list) map[item.id] = item
+      setBank(nextBank ?? null)
+      setQuestions(map)
+
+      const existing = await getSession(bankId)
+      if (resume && existing && existing.mode === mode && existing.questionIds.length) {
+        const validIds = existing.questionIds.filter((id) => map[id])
+        const nextSession = { ...existing, questionIds: validIds, currentIndex: Math.min(existing.currentIndex, Math.max(0, validIds.length - 1)) }
+        setSession(nextSession)
+        await saveSession(nextSession)
+        return
+      }
+
+      const questionIds = buildQuizOrder(list, mode)
+      const nextSession: QuizSession = {
+        bankId,
+        mode,
+        questionIds,
+        currentIndex: 0,
+        answers: {},
+        submitted: {},
+        updatedAt: Date.now(),
+      }
+      setSession(nextSession)
+      await saveSession(nextSession)
+    })()
+  }, [bankId, mode, resume])
+
+  useEffect(() => {
+    if (!currentId) {
+      setNote('')
+      return
+    }
+    void getNote(currentId).then((stored) => {
+      setNote(stored?.text ?? '')
+      setNoteStatus(stored?.text ? '已保存' : '')
+    })
+  }, [currentId])
+
+  useEffect(() => {
+    if (!question || question.type !== 'matching') {
+      setRightOrder([])
+      return
+    }
+    setRightOrder(stableShuffle(question.pairs.map((pair) => pair.id), question.id))
+  }, [question])
+
+  const submittedFlags = useMemo(() => {
+    if (!session) return []
+    return session.questionIds.map((id) => Boolean(session.submitted[id]))
+  }, [session])
+
+  async function persist(next: QuizSession) {
+    setSession(next)
+    await saveSession(next)
+  }
+
+  function updateAnswer(nextAnswer: UserAnswer) {
+    if (!session || !currentId || submitted) return
+    void persist({
+      ...session,
+      answers: { ...session.answers, [currentId]: nextAnswer },
+    })
+  }
+
+  function submit() {
+    if (!session || !currentId) return
+    const currentAnswer = session.answers[currentId] ?? emptyAnswer(question?.type ?? 'choice')
+    void persist({
+      ...session,
+      answers: { ...session.answers, [currentId]: currentAnswer },
+      submitted: { ...session.submitted, [currentId]: true },
+    })
+  }
+
+  function go(index: number) {
+    if (!session) return
+    const nextIndex = Math.max(0, Math.min(session.questionIds.length - 1, index))
+    void persist({ ...session, currentIndex: nextIndex })
+    setGridOpen(false)
+  }
+
+  function onNoteChange(value: string) {
+    const next = clampNote(value)
+    setNote(next)
+    setNoteStatus('保存中…')
+    if (saveTimer.current) window.clearTimeout(saveTimer.current)
+    saveTimer.current = window.setTimeout(() => {
+      if (!currentId) return
+      void saveNote({
+        questionId: currentId,
+        bankId,
+        text: next,
+        updatedAt: Date.now(),
+      }).then(() => setNoteStatus(next.trim() ? '已自动保存' : '注释已清空'))
+    }, 350)
+  }
+
+  if (!session || !bank) {
+    return (
+      <main className="page">
+        <p>正在载入题目…</p>
+      </main>
+    )
+  }
+
+  if (!session.questionIds.length || !question || !answer) {
+    return (
+      <main className="page">
+        <header className="topbar">
+          <button type="button" className="btn ghost" onClick={onBack}>
+            返回
+          </button>
+          <h2>{bank.name}</h2>
+          <span />
+        </header>
+        <p>本题库暂无题目。</p>
+      </main>
+    )
+  }
+
+  const total = session.questionIds.length
+  const index = session.currentIndex
+
+  return (
+    <main className="page quiz-page">
+      <header className="topbar">
+        <button type="button" className="btn ghost" onClick={onBack}>
+          返回
+        </button>
+        <div className="quiz-title">
+          <h2>{bank.name}</h2>
+          <small>{mode === 'sequential' ? '顺序答题' : '乱序答题'}</small>
+        </div>
+        <button type="button" className="progress-btn" onClick={() => setGridOpen(true)}>
+          第 {index + 1} 题 / 共 {total} 题
+        </button>
+      </header>
+
+      <article className="question-card">
+        <p className="type-pill">{TYPE_LABEL[question.type]}</p>
+        <h3 className="stem">{question.stem}</h3>
+
+        {question.type === 'choice' && answer.kind === 'choice' && (
+          <div className="options">
+            {question.options.map((option) => {
+              const selected = answer.keys.includes(option.key)
+              const isCorrect = question.correctKeys.includes(option.key)
+              const letterClass = submitted ? (isCorrect ? 'letter correct' : selected ? 'letter wrong' : 'letter') : 'letter'
+              return (
+                <button
+                  key={option.key}
+                  type="button"
+                  className={`option ${selected ? 'selected' : ''}`}
+                  disabled={submitted}
+                  onClick={() => {
+                    if (question.multiple) {
+                      const keys = selected ? answer.keys.filter((key) => key !== option.key) : [...answer.keys, option.key]
+                      updateAnswer({ kind: 'choice', keys })
+                    } else {
+                      updateAnswer({ kind: 'choice', keys: [option.key] })
+                    }
+                  }}
+                >
+                  <b className={letterClass}>{option.key}</b>
+                  <span>{option.text}</span>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {question.type === 'truefalse' && answer.kind === 'truefalse' && (
+          <div className="choice-row">
+            {[true, false].map((value) => {
+              const selected = answer.value === value
+              const isCorrect = question.correctBool === value
+              const letterClass = submitted ? (isCorrect ? 'letter correct' : selected ? 'letter wrong' : 'letter') : 'letter'
+              return (
+                <button
+                  key={String(value)}
+                  type="button"
+                  className={`btn tf ${selected ? 'selected' : ''}`}
+                  disabled={submitted}
+                  onClick={() => updateAnswer({ kind: 'truefalse', value })}
+                >
+                  <b className={letterClass}>{value ? '正确' : '错误'}</b>
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {question.type === 'matching' && answer.kind === 'matching' && (
+          <div className="match-list">
+            {question.pairs.map((pair) => {
+              const chosen = answer.mapping[pair.id] ?? ''
+              const ok = chosen === pair.id
+              const rowClass = submitted ? (ok ? 'match-row correct-row' : 'match-row wrong-row') : 'match-row'
+              return (
+                <div className={rowClass} key={pair.id}>
+                  <span>{pair.left}</span>
+                  <select
+                    disabled={submitted}
+                    value={chosen}
+                    onChange={(event) =>
+                      updateAnswer({
+                        kind: 'matching',
+                        mapping: { ...answer.mapping, [pair.id]: event.target.value },
+                      })
+                    }
+                  >
+                    <option value="">请选择对应项</option>
+                    {rightOrder.map((rightId) => {
+                      const right = question.pairs.find((item) => item.id === rightId)
+                      return (
+                        <option key={rightId} value={rightId}>
+                          {right?.right}
+                        </option>
+                      )
+                    })}
+                  </select>
+                </div>
+              )
+            })}
+          </div>
+        )}
+
+        {question.type === 'description' && answer.kind === 'description' && (
+          <label className="field">
+            <span>我的作答</span>
+            <textarea
+              rows={5}
+              disabled={submitted}
+              value={answer.text}
+              onChange={(event) => updateAnswer({ kind: 'description', text: event.target.value })}
+              placeholder="请写下你的答案"
+            />
+          </label>
+        )}
+
+        {!submitted && (
+          <button type="button" className="btn primary" onClick={submit}>
+            提交本题
+          </button>
+        )}
+
+        {submitted && (
+          <div className="answer-box">
+            <strong>正确答案：{formatCorrectAnswer(question)}</strong>
+          </div>
+        )}
+
+        <label className="field note-field">
+          <span>
+            本题注释 <small>{countChars(note)}/100</small> <small>{noteStatus}</small>
+          </span>
+          <textarea
+            rows={3}
+            value={note}
+            onChange={(event) => onNoteChange(event.target.value)}
+            placeholder="可记录易错点，1至100字，自动保存"
+          />
+        </label>
+      </article>
+
+      <footer className="quiz-nav">
+        <button type="button" className="btn" disabled={index === 0} onClick={() => go(index - 1)}>
+          上一题
+        </button>
+        <button type="button" className="btn" disabled={index === total - 1} onClick={() => go(index + 1)}>
+          下一题
+        </button>
+      </footer>
+
+      {gridOpen && (
+        <NumberGrid
+          total={total}
+          currentIndex={index}
+          submitted={submittedFlags}
+          onJump={go}
+          onClose={() => setGridOpen(false)}
+        />
+      )}
+    </main>
+  )
+}
+
+function stableShuffle(ids: string[], seed: string): string[] {
+  const next = [...ids]
+  let hash = 2166136261
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  for (let i = next.length - 1; i > 0; i -= 1) {
+    hash = Math.imul(hash ^ (hash >>> 13), 1274126177)
+    const j = Math.abs(hash) % (i + 1)
+    ;[next[i], next[j]] = [next[j], next[i]]
+  }
+  return next
+}
