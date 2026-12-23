@@ -6,7 +6,8 @@ import { CreateBank } from './pages/CreateBank'
 import { Home } from './pages/Home'
 import { ModeSelect } from './pages/ModeSelect'
 import { Quiz } from './pages/Quiz'
-import type { QuizMode } from './types'
+import { WrongBookList } from './pages/WrongBookList'
+import type { QuizMode, QuizSource } from './types'
 import './App.css'
 
 type View =
@@ -15,7 +16,9 @@ type View =
   | { name: 'create' }
   | { name: 'mode'; bankId: string }
   | { name: 'manage'; bankId: string; from: 'banks' | 'mode' }
-  | { name: 'quiz'; bankId: string; mode: QuizMode; resume: boolean }
+  | { name: 'wrong-banks' }
+  | { name: 'wrong-mode'; bankId: string; from: 'home' | 'mode' }
+  | { name: 'quiz'; bankId: string; mode: QuizMode; resume: boolean; source: QuizSource; from: 'mode' | 'home' }
 
 export default function App() {
   const [view, setView] = useState<View>({ name: 'home' })
@@ -31,6 +34,7 @@ export default function App() {
         bankCount={bankCount}
         onStart={() => setView({ name: 'banks' })}
         onCreate={() => setView({ name: 'create' })}
+        onWrongBook={() => setView({ name: 'wrong-banks' })}
       />
     )
   }
@@ -61,7 +65,28 @@ export default function App() {
         bankId={view.bankId}
         onBack={() => setView({ name: 'banks' })}
         onManage={() => setView({ name: 'manage', bankId: view.bankId, from: 'mode' })}
-        onStart={(mode, resume) => setView({ name: 'quiz', bankId: view.bankId, mode, resume })}
+        onWrongBook={() => setView({ name: 'wrong-mode', bankId: view.bankId, from: 'mode' })}
+        onStart={(mode, resume) => setView({ name: 'quiz', bankId: view.bankId, mode, resume, source: 'bank', from: 'mode' })}
+      />
+    )
+  }
+
+  if (view.name === 'wrong-banks') {
+    return (
+      <WrongBookList
+        onBack={() => setView({ name: 'home' })}
+        onOpen={(bank) => setView({ name: 'wrong-mode', bankId: bank.id, from: 'home' })}
+      />
+    )
+  }
+
+  if (view.name === 'wrong-mode') {
+    return (
+      <ModeSelect
+        bankId={view.bankId}
+        source="wrong"
+        onBack={() => setView(view.from === 'mode' ? { name: 'mode', bankId: view.bankId } : { name: 'wrong-banks' })}
+        onStart={(mode) => setView({ name: 'quiz', bankId: view.bankId, mode, resume: false, source: 'wrong', from: view.from })}
       />
     )
   }
@@ -82,7 +107,14 @@ export default function App() {
       bankId={view.bankId}
       mode={view.mode}
       resume={view.resume}
-      onBack={() => setView({ name: 'mode', bankId: view.bankId })}
+      source={view.source}
+      onBack={() =>
+        setView(
+          view.source === 'wrong'
+            ? { name: 'wrong-mode', bankId: view.bankId, from: view.from }
+            : { name: 'mode', bankId: view.bankId },
+        )
+      }
     />
   )
 }

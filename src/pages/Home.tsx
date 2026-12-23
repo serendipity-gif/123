@@ -2,9 +2,10 @@ interface HomeProps {
   bankCount: number
   onStart: () => void
   onCreate: () => void
+  onWrongBook: () => void
 }
 
-export function Home({ bankCount, onStart, onCreate }: HomeProps) {
+export function Home({ bankCount, onStart, onCreate, onWrongBook }: HomeProps) {
   return (
     <main className="page home-page">
       <header className="hero-block">
@@ -21,7 +22,12 @@ export function Home({ bankCount, onStart, onCreate }: HomeProps) {
         <button type="button" className="home-card" onClick={onCreate}>
           <span className="home-kicker">入口二</span>
           <strong>新建题库</strong>
-          <small>自定义名称，可手动录入或上传图片本地识别</small>
+          <small>自定义名称，每次添加题目都可识别图片或手动录入</small>
+        </button>
+        <button type="button" className="home-card" onClick={onWrongBook}>
+          <span className="home-kicker">入口三</span>
+          <strong>错题本</strong>
+          <small>只保存错题编号，题目、答案和注释仍与原题库同步</small>
         </button>
       </div>
     </main>

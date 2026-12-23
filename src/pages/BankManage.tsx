@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { QuestionEditor } from '../components/QuestionEditor'
-import { deleteQuestion, getBank, listQuestions, nextTypeOrder, renameBank, saveQuestion } from '../db'
+import { QuestionIntake } from '../components/QuestionIntake'
+import { deleteQuestion, getBank, listQuestions, nextTypeOrder, renameBank, saveQuestion, saveQuestions } from '../db'
+import { draftToQuestion } from '../draft'
 import {
-  emptyDraft,
   questionToDraft,
   TYPE_LABEL,
   type Bank,
@@ -22,6 +23,7 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
   const [questions, setQuestions] = useState<Question[]>([])
   const [name, setName] = useState('')
   const [editing, setEditing] = useState<DraftQuestion | null>(null)
+  const [adding, setAdding] = useState(false)
   const [pendingDelete, setPendingDelete] = useState<Question | null>(null)
   const [status, setStatus] = useState('')
   const saveTimer = useRef<number | null>(null)
@@ -72,6 +74,20 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
     }, 300)
   }
 
+  async function saveNewDrafts(drafts: DraftQuestion[]) {
+    const counters: Record<string, number> = {}
+    const next: Question[] = []
+    for (const draft of drafts) {
+      const order = counters[draft.type] ?? (await nextTypeOrder(bankId, draft.type))
+      counters[draft.type] = order + 1
+      next.push(draftToQuestion(draft, bankId, order))
+    }
+    await saveQuestions(next)
+    setAdding(false)
+    setStatus(`已添加 ${next.length} 道题`)
+    await refresh()
+  }
+
   if (!bank) {
     return (
       <main className="page">
@@ -79,6 +95,19 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
         <button type="button" className="btn" onClick={onBack}>
           返回
         </button>
+      </main>
+    )
+  }
+
+  if (adding) {
+    return (
+      <main className="page wide-page">
+        <QuestionIntake
+          title={questions.length ? '继续添加题目' : '新增题目'}
+          confirmLabel="确认保存到当前题库"
+          onCancel={() => setAdding(false)}
+          onConfirm={(drafts) => saveNewDrafts(drafts)}
+        />
       </main>
     )
   }
@@ -111,15 +140,9 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
             }}
           />
         </label>
-        <button
-          type="button"
-          className="btn"
-          onClick={() => {
-            setEditing(emptyDraft('choice'))
-            editingBaseRef.current = null
-          }}
-        >
-          添加题目
+        <p className="hint">每次新增或继续添加题目，都可以上传图片本地识别，或改为手动录入。识别后会先预览，确认后再写入当前题库。</p>
+        <button type="button" className="btn primary" onClick={() => setAdding(true)}>
+          {questions.length ? '继续添加题目' : '新增题目'}
         </button>
       </section>
 
@@ -127,7 +150,7 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
         <section>
           <QuestionEditor
             value={editing}
-            indexLabel={questions.some((item) => item.id === editing.id) ? '编辑题目' : '新题目'}
+            indexLabel="编辑题目"
             onChange={(next) => {
               setEditing(next)
               scheduleSave(next)

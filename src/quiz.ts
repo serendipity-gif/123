@@ -79,6 +79,27 @@ export function emptyAnswer(type: QuestionType): UserAnswer {
   return { kind: 'description', text: '' }
 }
 
+export function sessionStats(
+  questionIds: string[],
+  questions: Record<string, Question>,
+  submitted: Record<string, boolean>,
+  answers: Record<string, UserAnswer>,
+): { answered: number; unanswered: number; accuracy: number } {
+  let answered = 0
+  let correct = 0
+  for (const id of questionIds) {
+    if (!submitted[id]) continue
+    answered += 1
+    const question = questions[id]
+    if (question && isAnswerCorrect(question, answers[id]) === true) correct += 1
+  }
+  return {
+    answered,
+    unanswered: Math.max(0, questionIds.length - answered),
+    accuracy: answered === 0 ? 0 : Math.round((correct / answered) * 100),
+  }
+}
+
 export function countChars(text: string): number {
   return [...text].length
 }

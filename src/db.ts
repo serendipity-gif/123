@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
-import type { Bank, Note, Question, QuestionType, QuizSession } from './types'
+import type { Bank, Note, Question, QuestionType, QuizSession, QuizSource, WrongBookEntry } from './types'
 import { QUESTION_TYPES } from './types'
 
 interface QuizDB extends DBSchema {
@@ -21,10 +21,15 @@ interface QuizDB extends DBSchema {
     key: string
     value: QuizSession
   }
+  wrongbook: {
+    key: string
+    value: WrongBookEntry
+    indexes: { 'by-bank': string }
+  }
 }
 
 const DB_NAME = 'offline-personal-quiz'
-const DB_VERSION = 1
+const DB_VERSION = 2
 
 let dbPromise: Promise<IDBPDatabase<QuizDB>> | null = null
 
@@ -32,12 +37,24 @@ function getDb() {
   if (!dbPromise) {
     dbPromise = openDB<QuizDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
-        db.createObjectStore('banks', { keyPath: 'id' })
-        const questions = db.createObjectStore('questions', { keyPath: 'id' })
-        questions.createIndex('by-bank', 'bankId')
-        const notes = db.createObjectStore('notes', { keyPath: 'questionId' })
-        notes.createIndex('by-bank', 'bankId')
-        db.createObjectStore('sessions', { keyPath: 'bankId' })
+        if (!db.objectStoreNames.contains('banks')) {
+          db.createObjectStore('banks', { keyPath: 'id' })
+        }
+        if (!db.objectStoreNames.contains('questions')) {
+          const questions = db.createObjectStore('questions', { keyPath: 'id' })
+          questions.createIndex('by-bank', 'bankId')
+        }
+        if (!db.objectStoreNames.contains('notes')) {
+          const notes = db.createObjectStore('notes', { keyPath: 'questionId' })
+          notes.createIndex('by-bank', 'bankId')
+        }
+        if (!db.objectStoreNames.contains('sessions')) {
+          db.createObjectStore('sessions', { keyPath: 'bankId' })
+        }
+        if (!db.objectStoreNames.contains('wrongbook')) {
+          const wrongbook = db.createObjectStore('wrongbook', { keyPath: 'questionId' })
+          wrongbook.createIndex('by-bank', 'bankId')
+        }
       },
     })
   }
@@ -79,12 +96,15 @@ export async function renameBank(id: string, name: string): Promise<void> {
 
 export async function deleteBank(id: string): Promise<void> {
   const db = await getDb()
-  const tx = db.transaction(['banks', 'questions', 'notes', 'sessions'], 'readwrite')
+  const tx = db.transaction(['banks', 'questions', 'notes', 'sessions', 'wrongbook'], 'readwrite')
   const questions = await tx.objectStore('questions').index('by-bank').getAll(id)
   await Promise.all(questions.map((question) => tx.objectStore('questions').delete(question.id)))
   const notes = await tx.objectStore('notes').index('by-bank').getAll(id)
   await Promise.all(notes.map((note) => tx.objectStore('notes').delete(note.questionId)))
+  const wrong = await tx.objectStore('wrongbook').index('by-bank').getAll(id)
+  await Promise.all(wrong.map((entry) => tx.objectStore('wrongbook').delete(entry.questionId)))
   await tx.objectStore('sessions').delete(id)
+  await tx.objectStore('sessions').delete(wrongSessionKey(id))
   await tx.objectStore('banks').delete(id)
   await tx.done
 }
@@ -149,11 +169,13 @@ export async function deleteQuestion(id: string): Promise<void> {
   const db = await getDb()
   const question = await db.get('questions', id)
   if (!question) return
-  const tx = db.transaction(['questions', 'notes', 'sessions', 'banks'], 'readwrite')
+  const tx = db.transaction(['questions', 'notes', 'sessions', 'banks', 'wrongbook'], 'readwrite')
   await tx.objectStore('questions').delete(id)
   await tx.objectStore('notes').delete(id)
-  const session = await tx.objectStore('sessions').get(question.bankId)
-  if (session) {
+  await tx.objectStore('wrongbook').delete(id)
+  for (const sessionKey of [question.bankId, wrongSessionKey(question.bankId)]) {
+    const session = await tx.objectStore('sessions').get(sessionKey)
+    if (!session) continue
     session.questionIds = session.questionIds.filter((qid) => qid !== id)
     delete session.answers[id]
     delete session.submitted[id]
@@ -190,19 +212,65 @@ export async function saveNote(note: Note): Promise<void> {
   await db.put('notes', { ...note, text: note.text, updatedAt: Date.now() })
 }
 
-export async function getSession(bankId: string): Promise<QuizSession | undefined> {
-  const db = await getDb()
-  return db.get('sessions', bankId)
+export function sessionKey(bankId: string, source: QuizSource = 'bank'): string {
+  return source === 'wrong' ? wrongSessionKey(bankId) : bankId
 }
 
-export async function saveSession(session: QuizSession): Promise<void> {
-  const db = await getDb()
-  await db.put('sessions', { ...session, updatedAt: Date.now() })
+function wrongSessionKey(bankId: string): string {
+  return `wrong:${bankId}`
 }
 
-export async function clearSession(bankId: string): Promise<void> {
+export async function getSession(bankId: string, source: QuizSource = 'bank'): Promise<QuizSession | undefined> {
   const db = await getDb()
-  await db.delete('sessions', bankId)
+  const session = await db.get('sessions', sessionKey(bankId, source))
+  return session ? { ...session, bankId } : undefined
+}
+
+export async function saveSession(session: QuizSession, source: QuizSource = 'bank'): Promise<void> {
+  const db = await getDb()
+  await db.put('sessions', {
+    ...session,
+    bankId: sessionKey(session.bankId, source),
+    updatedAt: Date.now(),
+  })
+}
+
+export async function clearSession(bankId: string, source: QuizSource = 'bank'): Promise<void> {
+  const db = await getDb()
+  await db.delete('sessions', sessionKey(bankId, source))
+}
+
+export async function addWrongQuestion(questionId: string, bankId: string): Promise<void> {
+  const db = await getDb()
+  await db.put('wrongbook', { questionId, bankId, addedAt: Date.now() })
+}
+
+export async function removeWrongQuestion(questionId: string): Promise<void> {
+  const db = await getDb()
+  await db.delete('wrongbook', questionId)
+}
+
+export async function listWrongQuestionIds(bankId: string): Promise<string[]> {
+  const db = await getDb()
+  const entries = await db.getAllFromIndex('wrongbook', 'by-bank', bankId)
+  const questions = await listQuestions(bankId)
+  const alive = new Set(questions.map((item) => item.id))
+  return entries.filter((entry) => alive.has(entry.questionId)).map((entry) => entry.questionId)
+}
+
+export async function countWrongQuestions(bankId: string): Promise<number> {
+  const ids = await listWrongQuestionIds(bankId)
+  return ids.length
+}
+
+export async function listWrongBookBanks(): Promise<Array<Bank & { wrongCount: number }>> {
+  const banks = await listBanks()
+  const result: Array<Bank & { wrongCount: number }> = []
+  for (const bank of banks) {
+    const wrongCount = await countWrongQuestions(bank.id)
+    if (wrongCount > 0) result.push({ ...bank, wrongCount })
+  }
+  return result
 }
 
 export async function countQuestions(bankId: string): Promise<number> {

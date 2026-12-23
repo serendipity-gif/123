@@ -1,13 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NumberGrid } from '../components/NumberGrid'
-import { getBank, getNote, getSession, listQuestions, saveNote, saveSession } from '../db'
-import { buildQuizOrder, clampNote, countChars, emptyAnswer, formatCorrectAnswer } from '../quiz'
+import {
+  addWrongQuestion,
+  getBank,
+  getNote,
+  getSession,
+  listQuestions,
+  listWrongQuestionIds,
+  removeWrongQuestion,
+  saveNote,
+  saveSession,
+} from '../db'
+import {
+  buildQuizOrder,
+  clampNote,
+  countChars,
+  emptyAnswer,
+  formatCorrectAnswer,
+  isAnswerCorrect,
+  sessionStats,
+} from '../quiz'
 import {
   TYPE_LABEL,
   type Bank,
   type Question,
   type QuizMode,
   type QuizSession,
+  type QuizSource,
   type UserAnswer,
 } from '../types'
 
@@ -15,10 +34,11 @@ interface QuizProps {
   bankId: string
   mode: QuizMode
   resume: boolean
+  source?: QuizSource
   onBack: () => void
 }
 
-export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
+export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProps) {
   const [bank, setBank] = useState<Bank | null>(null)
   const [questions, setQuestions] = useState<Record<string, Question>>({})
   const [session, setSession] = useState<QuizSession | null>(null)
@@ -42,16 +62,19 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
       setBank(nextBank ?? null)
       setQuestions(map)
 
-      const existing = await getSession(bankId)
-      if (resume && existing && existing.mode === mode && existing.questionIds.length) {
+      const wrongIds = source === 'wrong' ? new Set(await listWrongQuestionIds(bankId)) : null
+      const pool = wrongIds ? list.filter((item) => wrongIds.has(item.id)) : list
+
+      const existing = await getSession(bankId, source)
+      if (resume && source === 'bank' && existing && existing.mode === mode && existing.questionIds.length) {
         const validIds = existing.questionIds.filter((id) => map[id])
         const nextSession = { ...existing, questionIds: validIds, currentIndex: Math.min(existing.currentIndex, Math.max(0, validIds.length - 1)) }
         setSession(nextSession)
-        await saveSession(nextSession)
+        await saveSession(nextSession, source)
         return
       }
 
-      const questionIds = buildQuizOrder(list, mode)
+      const questionIds = buildQuizOrder(pool, mode)
       const nextSession: QuizSession = {
         bankId,
         mode,
@@ -62,9 +85,9 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
         updatedAt: Date.now(),
       }
       setSession(nextSession)
-      await saveSession(nextSession)
+      await saveSession(nextSession, source)
     })()
-  }, [bankId, mode, resume])
+  }, [bankId, mode, resume, source])
 
   useEffect(() => {
     if (!currentId) {
@@ -85,14 +108,23 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
     setRightOrder(stableShuffle(question.pairs.map((pair) => pair.id), question.id))
   }, [question])
 
-  const submittedFlags = useMemo(() => {
+  const gridItems = useMemo(() => {
     if (!session) return []
-    return session.questionIds.map((id) => Boolean(session.submitted[id]))
-  }, [session])
+    return session.questionIds.map((id, index) => ({
+      index,
+      type: questions[id]?.type ?? 'choice',
+      submitted: Boolean(session.submitted[id]),
+    }))
+  }, [session, questions])
+
+  const stats = useMemo(() => {
+    if (!session) return { answered: 0, unanswered: 0, accuracy: 0 }
+    return sessionStats(session.questionIds, questions, session.submitted, session.answers)
+  }, [session, questions])
 
   async function persist(next: QuizSession) {
     setSession(next)
-    await saveSession(next)
+    await saveSession(next, source)
   }
 
   function updateAnswer(nextAnswer: UserAnswer) {
@@ -104,12 +136,20 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
   }
 
   function submit() {
-    if (!session || !currentId) return
-    const currentAnswer = session.answers[currentId] ?? emptyAnswer(question?.type ?? 'choice')
-    void persist({
+    if (!session || !currentId || !question) return
+    const currentAnswer = session.answers[currentId] ?? emptyAnswer(question.type)
+    const nextSession = {
       ...session,
       answers: { ...session.answers, [currentId]: currentAnswer },
       submitted: { ...session.submitted, [currentId]: true },
+    }
+    void persist(nextSession).then(async () => {
+      const result = isAnswerCorrect(question, currentAnswer)
+      if (source === 'wrong') {
+        if (result === true) await removeWrongQuestion(question.id)
+        return
+      }
+      if (result === false) await addWrongQuestion(question.id, bankId)
     })
   }
 
@@ -154,7 +194,7 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
           <h2>{bank.name}</h2>
           <span />
         </header>
-        <p>本题库暂无题目。</p>
+        <p>{source === 'wrong' ? '错题本暂无题目。' : '本题库暂无题目。'}</p>
       </main>
     )
   }
@@ -169,7 +209,7 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
           返回
         </button>
         <div className="quiz-title">
-          <h2>{bank.name}</h2>
+          <h2>{source === 'wrong' ? `${bank.name} · 错题本` : bank.name}</h2>
           <small>{mode === 'sequential' ? '顺序答题' : '乱序答题'}</small>
         </div>
         <button type="button" className="progress-btn" onClick={() => setGridOpen(true)}>
@@ -211,7 +251,7 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
         )}
 
         {question.type === 'truefalse' && answer.kind === 'truefalse' && (
-          <div className="choice-row">
+          <div className="tf-options">
             {[true, false].map((value) => {
               const selected = answer.value === value
               const isCorrect = question.correctBool === value
@@ -280,7 +320,7 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
         )}
 
         {!submitted && (
-          <button type="button" className="btn primary" onClick={submit}>
+          <button type="button" className="btn primary submit-btn" onClick={submit}>
             提交本题
           </button>
         )}
@@ -313,11 +353,17 @@ export function Quiz({ bankId, mode, resume, onBack }: QuizProps) {
         </button>
       </footer>
 
+      <aside className="quiz-stats" aria-live="polite">
+        <p>
+          已答：{stats.answered} 题 / 未答：{stats.unanswered} 题
+        </p>
+        <p>正确率：{stats.accuracy}%</p>
+      </aside>
+
       {gridOpen && (
         <NumberGrid
-          total={total}
+          items={gridItems}
           currentIndex={index}
-          submitted={submittedFlags}
           onJump={go}
           onClose={() => setGridOpen(false)}
         />

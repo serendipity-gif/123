@@ -37,7 +37,7 @@ small {
 
 .home-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: 1fr 1fr 1fr;
   gap: 16px;
 }
 
@@ -218,9 +218,52 @@ textarea {
   flex-wrap: wrap;
 }
 
+.quiz-page {
+  padding-bottom: 148px;
+}
+
 .quiz-nav {
-  justify-content: space-between;
+  justify-content: flex-end;
   margin-top: 16px;
+  padding-left: 248px;
+}
+
+.quiz-stats {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 12;
+  min-width: 220px;
+  padding: 12px 16px;
+  border: 1px solid #c9bba8;
+  border-radius: 14px;
+  background: #fffdf9;
+  color: #1b2838;
+  box-shadow: var(--shadow);
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.quiz-stats p {
+  margin: 0;
+}
+
+.tf-options {
+  display: flex;
+  gap: 24px;
+  margin: 8px 0 28px;
+}
+
+.btn.tf {
+  min-width: 148px;
+  min-height: 58px;
+  padding: 16px 28px;
+  font-size: 20px;
+}
+
+.submit-btn {
+  margin-top: 8px;
 }
 
 .bank-list,
@@ -446,13 +489,30 @@ textarea {
   flex-direction: column;
 }
 
+.grid-scroll {
+  overflow: auto;
+  padding-right: 4px;
+  max-height: min(56vh, 420px);
+}
+
+.grid-group {
+  margin-bottom: 16px;
+}
+
+.grid-group h4 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: var(--accent);
+}
+
 .number-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(52px, 1fr));
   gap: 8px;
-  overflow: auto;
-  padding-right: 4px;
-  max-height: 56vh;
+}
+
+.wide-block {
+  width: 100%;
 }
 
 .num-cell {
@@ -535,6 +595,21 @@ textarea {
     display: flex;
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .quiz-stats {
+    left: 12px;
+    right: 12px;
+    min-width: 0;
+  }
+
+  .quiz-nav {
+    padding-left: 0;
+    margin-bottom: 96px;
+  }
+
+  .tf-options {
+    flex-direction: column;
   }
 
   .hero-block h1 {

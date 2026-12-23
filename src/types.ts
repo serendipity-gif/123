@@ -59,6 +59,8 @@ export type UserAnswer =
   | { kind: 'matching'; mapping: Record<string, string> }
   | { kind: 'description'; text: string }
 
+export type QuizSource = 'bank' | 'wrong'
+
 export interface QuizSession {
   bankId: string
   mode: QuizMode
@@ -67,6 +69,12 @@ export interface QuizSession {
   answers: Record<string, UserAnswer>
   submitted: Record<string, boolean>
   updatedAt: number
+}
+
+export interface WrongBookEntry {
+  questionId: string
+  bankId: string
+  addedAt: number
 }
 
 export interface DraftQuestion {
