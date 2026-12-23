@@ -47,7 +47,7 @@ function normalizeFormula(text: string): string {
     .replace(/\(/g, '（')
     .replace(/\)/g, '）')
     .replace(/([）)])\s*[xX×<]\s*1?00%/g, '）×100%')
-    .replace(/([）)])\s*[xX×<]\s*100/g, '）×100')
+    .replace(/([）)])\s*[xX×<]\s*100(?!%)/g, '）×100%')
     .replace(/×\s*100%/g, '×100%')
     .replace(/([^\sA-D])\s*[A-D]\s+(?=[\u4e00-\u9fff])/g, '$1')
     .replace(/[;；]+$/g, '')
@@ -55,7 +55,13 @@ function normalizeFormula(text: string): string {
     .replace(/数量(?=统计期内发生)/g, '数量/')
     .replace(/次数(?=设备健康)/g, '次数/')
     .replace(/数量(?=统计期内需要)/g, '数量/')
+    .replace(/,$/, '')
+    .replace(/（\s+/g, '（')
+    .replace(/\s+）/g, '）')
+    .replace(/\s*\/\s*/g, '/')
+    .replace(/([%％])[。．.]+$/g, '$1')
     .trim()
+    .replace(/^(?![（(])(.+[）)].*)$/, '（$1')
 }
 
 function linesFromText(text: string): OcrLine[] {
@@ -82,7 +88,7 @@ function isAnswerLine(text: string): boolean {
 }
 
 function isExplainLine(text: string): boolean {
-  return /^解析\s*[:：]?/.test(text) || /^RET\s*[:：]?/.test(text)
+  return /^解析\s*[:：]?/.test(text) || /^(?:RET|RAAT|RARAT)\s*[:：]?/.test(text) || /交付及时率按准时实施/.test(text)
 }
 
 function stripIconPrefix(text: string): string {
@@ -107,8 +113,16 @@ function isBrokenOptionStart(text: string): boolean {
 
 function optionClosed(parts: string[]): boolean {
   const text = parts.join('')
-  if (/[（(]/.test(text)) return /[%％]|100/.test(text) && /[）)]/.test(text)
+  if (/[%％]/.test(text)) return true
+  if (/[（(〈【\/]/.test(text) || /[\u4e00-\u9fff]{8,}/.test(text)) return false
   return text.trim().length > 0
+}
+
+function looksLikeOptionBody(text: string): boolean {
+  const cleaned = stripIconPrefix(text)
+  if (/计算公式|正确答案|您选择|解析|交付及时率按准时实施/.test(cleaned)) return false
+  if (/[:：]/.test(cleaned) && !/[（(〈【\/]|×100%|[%％]/.test(cleaned)) return false
+  return /[\u4e00-\u9fff]{8,}/.test(cleaned)
 }
 
 function isQuestionStart(text: string): boolean {
@@ -166,7 +180,7 @@ function extractAnswers(lines: string[]): { correct: string; user: string; expla
       continue
     }
     if (isExplainLine(line)) {
-      explanation = line.replace(/^解析\s*[:：]?\s*/, '').replace(/^RET\s*[:：]?\s*/, '').trim()
+      explanation = line.replace(/^(?:解析|RET|RAAT|RARAT)\s*[:：]?\s*/, '').trim()
       continue
     }
     rest.push(line)
@@ -197,9 +211,10 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
     }
     const letter = optionLetterOf(text)
     const formulaStart = isBrokenOptionStart(text)
-    const canStart = Boolean(letter) || formulaStart
+    const unlabeledBody = Boolean(current && optionClosed(current.parts) && looksLikeOptionBody(text))
+    const canStart = Boolean(letter) || formulaStart || unlabeledBody
     const currentOpen = Boolean(current && !optionClosed(current.parts))
-    if (canStart && !currentOpen) {
+    if (canStart && (!currentOpen || Boolean(letter))) {
       current = {
         letter,
         parts: [stripIconPrefix(text).replace(/^([A-Ha-h])\s*[.、．)）:：]?\s*/, '').replace(/^\d\s*[.、．]\s*/, '')],
@@ -348,7 +363,7 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
       .replace(/^题干\s*[:：]?\s*/, '')
       .replace(/^mF\s*/, '')
       .replace(/^[A-Za-z0-9|<>]+\s+(?=[\u4e00-\u9fff])/, '')
-      .replace(/为:$/, '为：')
+      .replace(/为[:：;；]$/, '为：')
       .trim()
     if (!draft.stem) {
       draft.stem = working.filter((line) => !optionLetterOf(line) && !isBrokenOptionStart(line)).join('')
