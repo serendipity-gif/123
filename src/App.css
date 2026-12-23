@@ -65,18 +65,12 @@ small {
   border-color: transparent;
 }
 
-.home-card.primary small,
-.home-card.primary .home-kicker {
+.home-card.primary small {
   color: rgba(255, 255, 255, 0.82);
 }
 
 .home-card strong {
   font-size: 28px;
-}
-
-.home-kicker {
-  font-size: 13px;
-  color: var(--muted);
 }
 
 .topbar {
@@ -247,6 +241,18 @@ textarea {
 
 .quiz-stats p {
   margin: 0;
+}
+
+.last-hint {
+  margin: -8px 0 12px;
+  color: var(--accent);
+  font-weight: 700;
+  text-align: right;
+}
+
+.summary-panel p {
+  font-size: 20px;
+  margin: 0 0 10px;
 }
 
 .tf-options {

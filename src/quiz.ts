@@ -46,9 +46,42 @@ export function isAnswerCorrect(question: Question, answer: UserAnswer | undefin
     return question.pairs.every((pair) => answer.mapping[pair.id] === pair.id)
   }
   if (question.type === 'description' && answer.kind === 'description') {
-    return null
+    const rate = descriptionMatchRate(question.referenceAnswer, answer.text)
+    if (rate === null) return null
+    return rate > 0.6
   }
   return null
+}
+
+export function tokenizeAnswer(text: string): string[] {
+  const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}\u4e00-\u9fff]+/gu, ' ')
+  const tokens: string[] = []
+  for (const part of normalized.split(/\s+/).filter(Boolean)) {
+    if (/[\u4e00-\u9fff]/.test(part)) {
+      tokens.push(...(part.match(/[a-z0-9]+|[\u4e00-\u9fff]/g) ?? []))
+    } else {
+      tokens.push(part)
+    }
+  }
+  return tokens
+}
+
+export function descriptionMatchRate(reference: string, userText: string): number | null {
+  if (!reference.trim()) return null
+  const expected = tokenizeAnswer(reference)
+  if (!expected.length) return null
+  const actual = tokenizeAnswer(userText)
+  const remaining = new Map<string, number>()
+  for (const token of actual) remaining.set(token, (remaining.get(token) ?? 0) + 1)
+  let matched = 0
+  for (const token of expected) {
+    const count = remaining.get(token) ?? 0
+    if (count > 0) {
+      matched += 1
+      remaining.set(token, count - 1)
+    }
+  }
+  return matched / expected.length
 }
 
 export function formatCorrectAnswer(question: Question): string {

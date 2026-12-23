@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { NumberGrid } from '../components/NumberGrid'
+import { QuizSummary } from './QuizSummary'
 import {
   addWrongQuestion,
   getBank,
@@ -16,6 +17,7 @@ import {
   clampNote,
   countChars,
   emptyAnswer,
+  descriptionMatchRate,
   formatCorrectAnswer,
   isAnswerCorrect,
   sessionStats,
@@ -36,9 +38,11 @@ interface QuizProps {
   resume: boolean
   source?: QuizSource
   onBack: () => void
+  onHome: () => void
+  onRestart: () => void
 }
 
-export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProps) {
+export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, onRestart }: QuizProps) {
   const [bank, setBank] = useState<Bank | null>(null)
   const [questions, setQuestions] = useState<Record<string, Question>>({})
   const [session, setSession] = useState<QuizSession | null>(null)
@@ -46,6 +50,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
   const [noteStatus, setNoteStatus] = useState('')
   const [gridOpen, setGridOpen] = useState(false)
   const [rightOrder, setRightOrder] = useState<string[]>([])
+  const [summaryOpen, setSummaryOpen] = useState(false)
   const saveTimer = useRef<number | null>(null)
 
   const currentId = session?.questionIds[session.currentIndex]
@@ -135,21 +140,23 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
     })
   }
 
-  function submit() {
-    if (!session || !currentId || !question) return
-    const currentAnswer = session.answers[currentId] ?? emptyAnswer(question.type)
+  function submit(nextAnswer?: UserAnswer) {
+    if (!session || !currentId || !question || session.submitted[currentId]) return
+    const currentAnswer = nextAnswer ?? session.answers[currentId] ?? emptyAnswer(question.type)
     const nextSession = {
       ...session,
       answers: { ...session.answers, [currentId]: currentAnswer },
       submitted: { ...session.submitted, [currentId]: true },
     }
+    const lastQuestion = session.currentIndex === session.questionIds.length - 1
     void persist(nextSession).then(async () => {
       const result = isAnswerCorrect(question, currentAnswer)
       if (source === 'wrong') {
         if (result === true) await removeWrongQuestion(question.id)
-        return
+      } else if (result === false) {
+        await addWrongQuestion(question.id, bankId)
       }
-      if (result === false) await addWrongQuestion(question.id, bankId)
+      if (lastQuestion) setSummaryOpen(true)
     })
   }
 
@@ -201,6 +208,31 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
 
   const total = session.questionIds.length
   const index = session.currentIndex
+  const lastQuestion = index === total - 1
+  const instantSubmit = question.type === 'truefalse' || (question.type === 'choice' && !question.multiple)
+  const descriptionRate =
+    question.type === 'description' && answer.kind === 'description'
+      ? descriptionMatchRate(question.referenceAnswer, answer.text)
+      : null
+  const stemText =
+    question.type === 'choice' ? `${question.stem}（${question.multiple ? '多选题' : '单选题'}）` : question.stem
+
+  if (summaryOpen) {
+    const correct = session.questionIds.filter((id) => {
+      const item = questions[id]
+      return Boolean(item && session.submitted[id] && isAnswerCorrect(item, session.answers[id]) === true)
+    }).length
+    return (
+      <QuizSummary
+        total={total}
+        answered={stats.answered}
+        correct={correct}
+        accuracy={stats.accuracy}
+        onHome={onHome}
+        onRestart={onRestart}
+      />
+    )
+  }
 
   return (
     <main className="page quiz-page">
@@ -216,10 +248,11 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
           第 {index + 1} 题 / 共 {total} 题
         </button>
       </header>
+      {lastQuestion && <p className="last-hint">本题为最后一题</p>}
 
       <article className="question-card">
         <p className="type-pill">{TYPE_LABEL[question.type]}</p>
-        <h3 className="stem">{question.stem}</h3>
+        <h3 className="stem">{stemText}</h3>
 
         {question.type === 'choice' && answer.kind === 'choice' && (
           <div className="options">
@@ -238,7 +271,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
                       const keys = selected ? answer.keys.filter((key) => key !== option.key) : [...answer.keys, option.key]
                       updateAnswer({ kind: 'choice', keys })
                     } else {
-                      updateAnswer({ kind: 'choice', keys: [option.key] })
+                      submit({ kind: 'choice', keys: [option.key] })
                     }
                   }}
                 >
@@ -262,7 +295,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
                   type="button"
                   className={`btn tf ${selected ? 'selected' : ''}`}
                   disabled={submitted}
-                  onClick={() => updateAnswer({ kind: 'truefalse', value })}
+                  onClick={() => submit({ kind: 'truefalse', value })}
                 >
                   <b className={letterClass}>{value ? '正确' : '错误'}</b>
                 </button>
@@ -319,15 +352,27 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack }: QuizProp
           </label>
         )}
 
-        {!submitted && (
-          <button type="button" className="btn primary submit-btn" onClick={submit}>
-            提交本题
+        {!submitted && !instantSubmit && (
+          <button type="button" className="btn primary submit-btn" onClick={() => submit()}>
+            提交答案
           </button>
         )}
 
         {submitted && (
           <div className="answer-box">
-            <strong>正确答案：{formatCorrectAnswer(question)}</strong>
+            {question.type === 'description' && !question.referenceAnswer.trim() ? (
+              <strong>本题缺少参考答案</strong>
+            ) : (
+              <>
+                <strong>正确答案：{formatCorrectAnswer(question)}</strong>
+                {question.type === 'description' && descriptionRate !== null && (
+                  <p>
+                    匹配率：{Math.round(descriptionRate * 100)}%
+                    {descriptionRate > 0.6 ? '，判定为正确' : '，判定为错误'}
+                  </p>
+                )}
+              </>
+            )}
           </div>
         )}
 

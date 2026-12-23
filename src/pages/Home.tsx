@@ -15,17 +15,14 @@ export function Home({ bankCount, onStart, onCreate, onWrongBook }: HomeProps) {
       </header>
       <div className="home-actions">
         <button type="button" className="home-card primary" onClick={onStart}>
-          <span className="home-kicker">入口一</span>
           <strong>开始答题</strong>
           <small>{bankCount ? `已有 ${bankCount} 个题库，按名称排列` : '还没有题库，请先新建'}</small>
         </button>
         <button type="button" className="home-card" onClick={onCreate}>
-          <span className="home-kicker">入口二</span>
           <strong>新建题库</strong>
           <small>自定义名称，每次添加题目都可识别图片或手动录入</small>
         </button>
         <button type="button" className="home-card" onClick={onWrongBook}>
-          <span className="home-kicker">入口三</span>
           <strong>错题本</strong>
           <small>只保存错题编号，题目、答案和注释仍与原题库同步</small>
         </button>

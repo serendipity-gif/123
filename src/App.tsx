@@ -18,7 +18,15 @@ type View =
   | { name: 'manage'; bankId: string; from: 'banks' | 'mode' }
   | { name: 'wrong-banks' }
   | { name: 'wrong-mode'; bankId: string; from: 'home' | 'mode' }
-  | { name: 'quiz'; bankId: string; mode: QuizMode; resume: boolean; source: QuizSource; from: 'mode' | 'home' }
+  | {
+      name: 'quiz'
+      bankId: string
+      mode: QuizMode
+      resume: boolean
+      source: QuizSource
+      from: 'mode' | 'home'
+      restartId: number
+    }
 
 export default function App() {
   const [view, setView] = useState<View>({ name: 'home' })
@@ -66,7 +74,9 @@ export default function App() {
         onBack={() => setView({ name: 'banks' })}
         onManage={() => setView({ name: 'manage', bankId: view.bankId, from: 'mode' })}
         onWrongBook={() => setView({ name: 'wrong-mode', bankId: view.bankId, from: 'mode' })}
-        onStart={(mode, resume) => setView({ name: 'quiz', bankId: view.bankId, mode, resume, source: 'bank', from: 'mode' })}
+        onStart={(mode, resume) =>
+          setView({ name: 'quiz', bankId: view.bankId, mode, resume, source: 'bank', from: 'mode', restartId: 0 })
+        }
       />
     )
   }
@@ -86,7 +96,17 @@ export default function App() {
         bankId={view.bankId}
         source="wrong"
         onBack={() => setView(view.from === 'mode' ? { name: 'mode', bankId: view.bankId } : { name: 'wrong-banks' })}
-        onStart={(mode) => setView({ name: 'quiz', bankId: view.bankId, mode, resume: false, source: 'wrong', from: view.from })}
+        onStart={(mode) =>
+          setView({
+            name: 'quiz',
+            bankId: view.bankId,
+            mode,
+            resume: false,
+            source: 'wrong',
+            from: view.from,
+            restartId: 0,
+          })
+        }
       />
     )
   }
@@ -104,6 +124,7 @@ export default function App() {
 
   return (
     <Quiz
+      key={`${view.bankId}-${view.source}-${view.mode}-${view.restartId}`}
       bankId={view.bankId}
       mode={view.mode}
       resume={view.resume}
@@ -114,6 +135,14 @@ export default function App() {
             ? { name: 'wrong-mode', bankId: view.bankId, from: view.from }
             : { name: 'mode', bankId: view.bankId },
         )
+      }
+      onHome={() => setView({ name: 'home' })}
+      onRestart={() =>
+        setView({
+          ...view,
+          resume: false,
+          restartId: view.restartId + 1,
+        })
       }
     />
   )
