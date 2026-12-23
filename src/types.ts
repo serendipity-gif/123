@@ -59,7 +59,7 @@ export type UserAnswer =
   | { kind: 'matching'; mapping: Record<string, string> }
   | { kind: 'description'; text: string }
 
-export type QuizSource = 'bank' | 'wrong'
+export type QuizSource = 'bank' | 'wrong' | 'favorite'
 
 export interface QuizSession {
   bankId: string
@@ -72,6 +72,12 @@ export interface QuizSession {
 }
 
 export interface WrongBookEntry {
+  questionId: string
+  bankId: string
+  addedAt: number
+}
+
+export interface FavoriteEntry {
   questionId: string
   bankId: string
   addedAt: number
@@ -94,6 +100,7 @@ export interface DraftQuestion {
   uncertainFields: string[]
   rawText: string
   sourceImageIndex: number
+  note: string
 }
 
 export function emptyDraft(type: QuestionType = 'choice'): DraftQuestion {
@@ -122,6 +129,7 @@ export function emptyDraft(type: QuestionType = 'choice'): DraftQuestion {
     uncertainFields: [],
     rawText: '',
     sourceImageIndex: 0,
+    note: '',
   }
 }
 
@@ -147,6 +155,7 @@ export function questionToDraft(question: Question): DraftQuestion {
     uncertainFields: [...question.uncertainFields],
     rawText: '',
     sourceImageIndex: 0,
+    note: '',
   }
 }
 

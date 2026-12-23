@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { NumberGrid } from '../components/NumberGrid'
 import { QuizSummary } from './QuizSummary'
 import {
+  addFavorite,
   addWrongQuestion,
   getBank,
   getNote,
   getSession,
+  isFavorite,
+  listFavoriteQuestionIds,
   listQuestions,
   listWrongQuestionIds,
+  removeFavorite,
   removeWrongQuestion,
   saveNote,
   saveSession,
@@ -21,6 +26,7 @@ import {
   formatCorrectAnswer,
   isAnswerCorrect,
   sessionStats,
+  summarizeByType,
 } from '../quiz'
 import {
   TYPE_LABEL,
@@ -51,7 +57,11 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
   const [gridOpen, setGridOpen] = useState(false)
   const [rightOrder, setRightOrder] = useState<string[]>([])
   const [summaryOpen, setSummaryOpen] = useState(false)
+  const [favorited, setFavorited] = useState(false)
+  const [toast, setToast] = useState('')
+  const [confirmHandIn, setConfirmHandIn] = useState(false)
   const saveTimer = useRef<number | null>(null)
+  const toastTimer = useRef<number | null>(null)
 
   const currentId = session?.questionIds[session.currentIndex]
   const question = currentId ? questions[currentId] : undefined
@@ -67,8 +77,13 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
       setBank(nextBank ?? null)
       setQuestions(map)
 
-      const wrongIds = source === 'wrong' ? new Set(await listWrongQuestionIds(bankId)) : null
-      const pool = wrongIds ? list.filter((item) => wrongIds.has(item.id)) : list
+      const scopedIds =
+        source === 'wrong'
+          ? new Set(await listWrongQuestionIds(bankId))
+          : source === 'favorite'
+            ? new Set(await listFavoriteQuestionIds(bankId))
+            : null
+      const pool = scopedIds ? list.filter((item) => scopedIds.has(item.id)) : list
 
       const existing = await getSession(bankId, source)
       if (resume && source === 'bank' && existing && existing.mode === mode && existing.questionIds.length) {
@@ -97,12 +112,14 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
   useEffect(() => {
     if (!currentId) {
       setNote('')
+      setFavorited(false)
       return
     }
     void getNote(currentId).then((stored) => {
       setNote(stored?.text ?? '')
       setNoteStatus(stored?.text ? '已保存' : '')
     })
+    void isFavorite(currentId).then(setFavorited)
   }, [currentId])
 
   useEffect(() => {
@@ -112,6 +129,12 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
     }
     setRightOrder(stableShuffle(question.pairs.map((pair) => pair.id), question.id))
   }, [question])
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    }
+  }, [])
 
   const gridItems = useMemo(() => {
     if (!session) return []
@@ -130,6 +153,12 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
   async function persist(next: QuizSession) {
     setSession(next)
     await saveSession(next, source)
+  }
+
+  function showToast(text: string) {
+    setToast(text)
+    if (toastTimer.current) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 2200)
   }
 
   function updateAnswer(nextAnswer: UserAnswer) {
@@ -156,7 +185,10 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
       } else if (result === false) {
         await addWrongQuestion(question.id, bankId)
       }
-      if (lastQuestion) setSummaryOpen(true)
+      if (lastQuestion) {
+        setGridOpen(true)
+        showToast('请查看答题情况')
+      }
     })
   }
 
@@ -165,6 +197,35 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
     const nextIndex = Math.max(0, Math.min(session.questionIds.length - 1, index))
     void persist({ ...session, currentIndex: nextIndex })
     setGridOpen(false)
+  }
+
+  function handIn() {
+    if (!session) return
+    const unfinished = session.questionIds.some((id) => !session.submitted[id])
+    if (unfinished) {
+      setConfirmHandIn(true)
+      return
+    }
+    setConfirmHandIn(false)
+    setGridOpen(false)
+    setSummaryOpen(true)
+  }
+
+  function confirmHandInNow() {
+    setConfirmHandIn(false)
+    setGridOpen(false)
+    setSummaryOpen(true)
+  }
+
+  async function toggleFavorite() {
+    if (!question) return
+    if (favorited) {
+      await removeFavorite(question.id)
+      setFavorited(false)
+      return
+    }
+    await addFavorite(question.id, bankId)
+    setFavorited(true)
   }
 
   function onNoteChange(value: string) {
@@ -201,7 +262,9 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
           <h2>{bank.name}</h2>
           <span />
         </header>
-        <p>{source === 'wrong' ? '错题本暂无题目。' : '本题库暂无题目。'}</p>
+        <p>
+          {source === 'wrong' ? '错题本暂无题目。' : source === 'favorite' ? '收藏题目暂无题目。' : '本题库暂无题目。'}
+        </p>
       </main>
     )
   }
@@ -216,6 +279,8 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
       : null
   const stemText =
     question.type === 'choice' ? `${question.stem}（${question.multiple ? '多选题' : '单选题'}）` : question.stem
+  const quizTitle =
+    source === 'wrong' ? `${bank.name} · 错题本` : source === 'favorite' ? `${bank.name} · 收藏题目` : bank.name
 
   if (summaryOpen) {
     const correct = session.questionIds.filter((id) => {
@@ -228,6 +293,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
         answered={stats.answered}
         correct={correct}
         accuracy={stats.accuracy}
+        groups={summarizeByType(session.questionIds, questions, session.submitted, session.answers)}
         onHome={onHome}
         onRestart={onRestart}
       />
@@ -241,7 +307,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
           返回
         </button>
         <div className="quiz-title">
-          <h2>{source === 'wrong' ? `${bank.name} · 错题本` : bank.name}</h2>
+          <h2>{quizTitle}</h2>
           <small>{mode === 'sequential' ? '顺序答题' : '乱序答题'}</small>
         </div>
         <button type="button" className="progress-btn" onClick={() => setGridOpen(true)}>
@@ -251,7 +317,27 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
       {lastQuestion && <p className="last-hint">本题为最后一题</p>}
 
       <article className="question-card">
-        <p className="type-pill">{TYPE_LABEL[question.type]}</p>
+        <div className="question-head">
+          <p className="type-pill">{TYPE_LABEL[question.type]}</p>
+          <button
+            type="button"
+            className={`fav-star ${favorited ? 'on' : ''}`}
+            aria-pressed={favorited}
+            aria-label={favorited ? '取消收藏' : '收藏本题'}
+            onClick={() => void toggleFavorite()}
+          >
+            <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+              <path
+                d="M12 3.4 14.7 9l6.1.6-4.6 4.1 1.4 6-5.6-3.3-5.6 3.3 1.4-6L3.2 9.6 9.3 9 12 3.4Z"
+                fill={favorited ? '#1d4ed8' : 'none'}
+                stroke={favorited ? '#1d4ed8' : '#8a8175'}
+                strokeWidth="1.6"
+                strokeLinejoin="round"
+              />
+            </svg>
+            {favorited && <span>已收藏</span>}
+          </button>
+        </div>
         <h3 className="stem">{stemText}</h3>
 
         {question.type === 'choice' && answer.kind === 'choice' && (
@@ -411,7 +497,25 @@ export function Quiz({ bankId, mode, resume, source = 'bank', onBack, onHome, on
           currentIndex={index}
           onJump={go}
           onClose={() => setGridOpen(false)}
+          onHandIn={handIn}
         />
+      )}
+
+      {confirmHandIn && (
+        <ConfirmDialog
+          title="确认交卷"
+          message="题目未答完，是否确认交卷？"
+          confirmLabel="确认交卷"
+          tone="primary"
+          onCancel={() => setConfirmHandIn(false)}
+          onConfirm={confirmHandInNow}
+        />
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
       )}
     </main>
   )

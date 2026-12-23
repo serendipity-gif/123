@@ -3,6 +3,8 @@ import { listBanks } from './db'
 import { BankList } from './pages/BankList'
 import { BankManage } from './pages/BankManage'
 import { CreateBank } from './pages/CreateBank'
+import { FavoriteBank } from './pages/FavoriteBank'
+import { FavoriteList } from './pages/FavoriteList'
 import { Home } from './pages/Home'
 import { ModeSelect } from './pages/ModeSelect'
 import { Quiz } from './pages/Quiz'
@@ -18,13 +20,15 @@ type View =
   | { name: 'manage'; bankId: string; from: 'banks' | 'mode' }
   | { name: 'wrong-banks' }
   | { name: 'wrong-mode'; bankId: string; from: 'home' | 'mode' }
+  | { name: 'favorite-banks' }
+  | { name: 'favorite-bank'; bankId: string }
   | {
       name: 'quiz'
       bankId: string
       mode: QuizMode
       resume: boolean
       source: QuizSource
-      from: 'mode' | 'home'
+      from: 'mode' | 'home' | 'favorite'
       restartId: number
     }
 
@@ -43,6 +47,7 @@ export default function App() {
         onStart={() => setView({ name: 'banks' })}
         onCreate={() => setView({ name: 'create' })}
         onWrongBook={() => setView({ name: 'wrong-banks' })}
+        onFavorites={() => setView({ name: 'favorite-banks' })}
       />
     )
   }
@@ -111,6 +116,35 @@ export default function App() {
     )
   }
 
+  if (view.name === 'favorite-banks') {
+    return (
+      <FavoriteList
+        onBack={() => setView({ name: 'home' })}
+        onOpen={(bank) => setView({ name: 'favorite-bank', bankId: bank.id })}
+      />
+    )
+  }
+
+  if (view.name === 'favorite-bank') {
+    return (
+      <FavoriteBank
+        bankId={view.bankId}
+        onBack={() => setView({ name: 'favorite-banks' })}
+        onStart={(mode) =>
+          setView({
+            name: 'quiz',
+            bankId: view.bankId,
+            mode,
+            resume: false,
+            source: 'favorite',
+            from: 'favorite',
+            restartId: 0,
+          })
+        }
+      />
+    )
+  }
+
   if (view.name === 'manage') {
     return (
       <BankManage
@@ -132,8 +166,10 @@ export default function App() {
       onBack={() =>
         setView(
           view.source === 'wrong'
-            ? { name: 'wrong-mode', bankId: view.bankId, from: view.from }
-            : { name: 'mode', bankId: view.bankId },
+            ? { name: 'wrong-mode', bankId: view.bankId, from: view.from === 'favorite' ? 'home' : view.from }
+            : view.source === 'favorite'
+              ? { name: 'favorite-bank', bankId: view.bankId }
+              : { name: 'mode', bankId: view.bankId },
         )
       }
       onHome={() => setView({ name: 'home' })}

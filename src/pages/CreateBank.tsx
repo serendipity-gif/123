@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { QuestionIntake } from '../components/QuestionIntake'
-import { createBank, nextTypeOrder, saveQuestions } from '../db'
+import { createBank, nextTypeOrder, saveDraftNotes, saveQuestions } from '../db'
 import { draftToQuestion } from '../draft'
 import { TYPE_LABEL, type DraftQuestion, type Question } from '../types'
 
@@ -37,6 +37,7 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
         questions.push(draftToQuestion(draft, bank.id, order))
       }
       await saveQuestions(questions)
+      await saveDraftNotes(bank.id, usable)
       onSaved(bank.id)
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')

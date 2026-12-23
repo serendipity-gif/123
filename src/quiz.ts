@@ -112,6 +112,34 @@ export function emptyAnswer(type: QuestionType): UserAnswer {
   return { kind: 'description', text: '' }
 }
 
+export interface TypeSummary {
+  type: QuestionType
+  total: number
+  answered: number
+  correct: number
+  accuracy: number
+}
+
+export function summarizeByType(
+  questionIds: string[],
+  questions: Record<string, Question>,
+  submitted: Record<string, boolean>,
+  answers: Record<string, UserAnswer>,
+): TypeSummary[] {
+  return QUESTION_TYPES.map((type) => {
+    const ids = questionIds.filter((id) => questions[id]?.type === type)
+    const stats = sessionStats(ids, questions, submitted, answers)
+    const correct = ids.filter((id) => submitted[id] && isAnswerCorrect(questions[id], answers[id]) === true).length
+    return {
+      type,
+      total: ids.length,
+      answered: stats.answered,
+      correct,
+      accuracy: stats.accuracy,
+    }
+  }).filter((item) => item.total > 0)
+}
+
 export function sessionStats(
   questionIds: string[],
   questions: Record<string, Question>,

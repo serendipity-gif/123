@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { QuestionEditor } from '../components/QuestionEditor'
 import { QuestionIntake } from '../components/QuestionIntake'
-import { deleteQuestion, getBank, listQuestions, nextTypeOrder, renameBank, saveQuestion, saveQuestions } from '../db'
+import { deleteQuestion, getBank, getNote, listQuestions, nextTypeOrder, renameBank, saveDraftNotes, saveNote, saveQuestion, saveQuestions } from '../db'
 import { draftToQuestion } from '../draft'
 import {
   questionToDraft,
@@ -62,6 +62,12 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
       updatedAt: now,
     }
     await saveQuestion(question)
+    await saveNote({
+      questionId: question.id,
+      bankId,
+      text: draft.note,
+      updatedAt: Date.now(),
+    })
     editingBaseRef.current = question
     setStatus('已自动保存')
     await refresh()
@@ -83,6 +89,7 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
       next.push(draftToQuestion(draft, bankId, order))
     }
     await saveQuestions(next)
+    await saveDraftNotes(bankId, drafts)
     setAdding(false)
     setStatus(`已添加 ${next.length} 道题`)
     await refresh()
@@ -183,8 +190,10 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
                       type="button"
                       className="btn tiny"
                       onClick={() => {
-                        setEditing(questionToDraft(question))
-                        editingBaseRef.current = question
+                        void getNote(question.id).then((stored) => {
+                          setEditing({ ...questionToDraft(question), note: stored?.text ?? '' })
+                          editingBaseRef.current = question
+                        })
                       }}
                     >
                       编辑

@@ -1,3 +1,4 @@
+import { clampNote, countChars } from '../quiz'
 import { optionLetter, TYPE_LABEL, QUESTION_TYPES, type DraftQuestion, type QuestionType } from '../types'
 
 interface QuestionEditorProps {
@@ -230,6 +231,18 @@ export function QuestionEditor({ value, onChange, onRemove, indexLabel }: Questi
           />
         </label>
       )}
+
+      <label className="field">
+        <span>
+          本题注释 <small>{countChars(value.note)}/100</small>
+        </span>
+        <textarea
+          rows={3}
+          value={value.note}
+          onChange={(event) => patch({ note: clampNote(event.target.value) })}
+          placeholder="可选，1至100字，确认前可修改或清空"
+        />
+      </label>
 
       {value.rawText && (
         <details className="raw-ocr">

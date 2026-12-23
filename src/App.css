@@ -37,7 +37,7 @@ small {
 
 .home-actions {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: 1fr 1fr;
   gap: 16px;
 }
 
@@ -250,9 +250,98 @@ textarea {
   text-align: right;
 }
 
+.summary-panel h3 {
+  margin: 0 0 12px;
+}
+
 .summary-panel p {
   font-size: 20px;
   margin: 0 0 10px;
+}
+
+.question-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fav-star {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: #1d4ed8;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 4px;
+}
+
+.grid-legend {
+  display: flex;
+  gap: 12px;
+  margin: 0 0 12px;
+}
+
+.legend-done,
+.legend-todo {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.legend-done::before,
+.legend-todo::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+}
+
+.legend-done::before {
+  background: #eef6ff;
+}
+
+.legend-todo::before {
+  background: #fff;
+  border-style: dashed;
+}
+
+.num-cell.todo {
+  background: #f7f4ee;
+  color: #1b2838;
+  border: 1px dashed #8a8175;
+}
+
+.num-cell.done {
+  color: #1b2838;
+}
+
+.grid-handin {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+
+.confirm-overlay {
+  z-index: 30;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translateX(-50%);
+  background: #1b2838;
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 999px;
+  z-index: 40;
+  box-shadow: var(--shadow);
 }
 
 .tf-options {
