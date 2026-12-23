@@ -1,4 +1,7 @@
-import { createWorker, type Worker } from 'tesseract.js'
+import { createWorker, PSM, type Worker } from 'tesseract.js'
+import { findQuestionBand } from './filter'
+import type { CropRect, OcrLine, OcrPage } from './model'
+import { cropBlob, preprocessImage } from './preprocess'
 
 export interface OcrProgress {
   status: string
@@ -30,34 +33,105 @@ async function getWorker(onProgress?: (progress: OcrProgress) => void, imageInde
           imageCount,
         })
       },
+    }).then(async (worker) => {
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+        preserve_interword_spaces: '1',
+      })
+      return worker
     })
   }
   return workerPromise
 }
 
+function collectLines(data: {
+  lines?: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number }; confidence: number }>
+  blocks?: Array<{
+    paragraphs?: Array<{
+      lines?: Array<{ text: string; bbox: { x0: number; y0: number; x1: number; y1: number }; confidence: number }>
+    }>
+  }> | null
+}): OcrLine[] {
+  if (data.lines?.length) {
+    return data.lines.map((line) => ({
+      text: line.text,
+      bbox: line.bbox,
+      confidence: line.confidence,
+    }))
+  }
+  const lines: OcrLine[] = []
+  for (const block of data.blocks ?? []) {
+    for (const para of block.paragraphs ?? []) {
+      for (const line of para.lines ?? []) {
+        lines.push({ text: line.text, bbox: line.bbox, confidence: line.confidence })
+      }
+    }
+  }
+  return lines
+}
+
+async function ocrBlob(worker: Worker, blob: Blob): Promise<{ lines: OcrLine[]; text: string; confidence: number; width: number; height: number; previewUrl: string; originalUrl: string }> {
+  const prepared = await preprocessImage(blob)
+  const result = await worker.recognize(prepared.blob, {}, { text: true, blocks: true })
+  return {
+    lines: collectLines(result.data),
+    text: result.data.text || '',
+    confidence: (result.data.confidence ?? 0) / 100,
+    width: prepared.width,
+    height: prepared.height,
+    previewUrl: prepared.dataUrl,
+    originalUrl: prepared.originalUrl,
+  }
+}
+
 export async function recognizeImages(
   files: File[],
+  crops: Array<CropRect | undefined>,
   onProgress?: (progress: OcrProgress) => void,
-): Promise<string> {
+): Promise<OcrPage[]> {
   const worker = await getWorker(onProgress, 0, files.length)
-  const texts: string[] = []
+  const pages: OcrPage[] = []
   for (let i = 0; i < files.length; i += 1) {
-    onProgress?.({
-      status: 'recognizing',
-      progress: 0,
-      imageIndex: i,
-      imageCount: files.length,
+    onProgress?.({ status: 'preprocess', progress: 0, imageIndex: i, imageCount: files.length })
+    const source = crops[i] ? await cropBlob(files[i], crops[i]!) : files[i]
+    const first = await ocrBlob(worker, source)
+    let chosen = first
+
+    const band = findQuestionBand(first.lines, first.height)
+    if (band) {
+      onProgress?.({ status: 'recrop', progress: 0.4, imageIndex: i, imageCount: files.length })
+      const image = await createImageBitmap(source)
+      const scaleY = image.height / first.height
+      const crop: CropRect = {
+        x: 0,
+        y: Math.max(0, band.y0 * scaleY),
+        width: image.width,
+        height: Math.min(image.height, (band.y1 - band.y0) * scaleY),
+      }
+      image.close()
+      const cropped = await cropBlob(source, crop)
+      const second = await ocrBlob(worker, cropped)
+      if (/计算公式|正确答案|您选择|[（(]/.test(second.text)) {
+        chosen = {
+          ...second,
+          originalUrl: first.originalUrl,
+        }
+      }
+    }
+
+    pages.push({
+      fileName: files[i].name,
+      originalUrl: first.originalUrl,
+      previewUrl: chosen.previewUrl,
+      width: chosen.width,
+      height: chosen.height,
+      lines: chosen.lines,
+      rawText: chosen.text,
+      confidence: chosen.confidence,
     })
-    const result = await worker.recognize(files[i])
-    texts.push(result.data.text || '')
-    onProgress?.({
-      status: 'recognized',
-      progress: 1,
-      imageIndex: i,
-      imageCount: files.length,
-    })
+    onProgress?.({ status: 'recognized', progress: 1, imageIndex: i, imageCount: files.length })
   }
-  return texts.join('\n\n')
+  return pages
 }
 
 export async function terminateOcr(): Promise<void> {

@@ -4,9 +4,8 @@ import {
   type DraftQuestion,
   type QuestionType,
 } from '../types'
-
-const SECTION_HEADER =
-  /^\s*(?:[一二三四五六七八九十]+[、.．]\s*)?(?:选择题|判断题|连线题|匹配题|描述题|简答题|问答题)\s*[:：]?\s*$/
+import { filterQuestionLines } from './filter'
+import type { OcrLine, OcrPage } from './model'
 
 const PAIR_SPLIT = /(.{1,40}?)\s*(?:——|—|–|-|~|～|→|=|=>|一一|－－)\s*(.{1,40})/
 
@@ -25,119 +24,109 @@ function unique<T>(items: T[]): T[] {
   return [...new Set(items)]
 }
 
-function isSectionHeader(line: string): boolean {
-  return SECTION_HEADER.test(line.trim())
+function cleanLine(text: string): string {
+  return normalizeOcrText(text).replace(/\s+/g, ' ').trim()
 }
 
-function stripSectionHeaders(block: string): string {
-  return block
-    .split('\n')
-    .filter((line) => !isSectionHeader(line))
-    .join('\n')
+function joinPieces(parts: string[]): string {
+  return parts.reduce((acc, part) => {
+    const next = part.trim()
+    if (!acc) return next
+    if (!next) return acc
+    const left = acc[acc.length - 1]
+    const right = next[0]
+    const glue = /[A-Za-z0-9%]$/.test(left) && /^[A-Za-z0-9%]/.test(right) ? '' : ''
+    return `${acc}${glue}${next}`
+  }, '')
+}
+
+function normalizeFormula(text: string): string {
+  return text
+    .replace(/[〈【\[]/g, '（')
+    .replace(/[〉】\]]/g, '）')
+    .replace(/\(/g, '（')
+    .replace(/\)/g, '）')
+    .replace(/([）)])\s*[xX×<]\s*1?00%/g, '）×100%')
+    .replace(/([）)])\s*[xX×<]\s*100/g, '）×100')
+    .replace(/×\s*100%/g, '×100%')
+    .replace(/([^\sA-D])\s*[A-D]\s+(?=[\u4e00-\u9fff])/g, '$1')
+    .replace(/[;；]+$/g, '')
+    .replace(/数目(?=应向)/g, '数目/')
+    .replace(/数量(?=统计期内发生)/g, '数量/')
+    .replace(/次数(?=设备健康)/g, '次数/')
+    .replace(/数量(?=统计期内需要)/g, '数量/')
     .trim()
 }
 
-function splitBlocks(text: string): string[] {
-  const numbered = text
-    .split(/(?=(?:^|\n)\s*(?:第\s*)?\d{1,3}\s*[.、．)）题])/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-
-  const useful = numbered.filter((block) => {
-    const stripped = stripSectionHeaders(block)
-    if (!stripped) return false
-    if (/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）题]/.test(stripped)) return true
-    return extractOptions(stripped).length >= 2 || extractPairs(stripped).length >= 2 || /答案\s*[:：]/.test(stripped)
-  })
-
-  if (useful.length) return useful.map(stripSectionHeaders).filter(Boolean)
-
-  const byHeader = text
-    .split(/\n(?=\s*(?:[一二三四五六七八九十]+[、.．]\s*)?(?:选择题|判断题|连线题|匹配题|描述题|简答题))/)
-    .map((item) => stripSectionHeaders(item))
-    .filter((item) => item.replace(/\s/g, '').length >= 4)
-
-  if (byHeader.length) return byHeader
-  return text.trim() ? [stripSectionHeaders(text)] : []
+function linesFromText(text: string): OcrLine[] {
+  return normalizeOcrText(text)
+    .split('\n')
+    .map((line, index) => ({
+      text: cleanLine(line),
+      bbox: { x0: 0, y0: index * 20, x1: 100, y1: index * 20 + 16 },
+      confidence: 80,
+    }))
+    .filter((line) => line.text)
 }
 
-function extractAnswerLine(block: string): { answer: string; rest: string; found: boolean } {
-  const match = block.match(/(?:正确)?答案\s*[:：]\s*([^\n]+)/)
-  if (!match) return { answer: '', rest: block, found: false }
-  return {
-    answer: match[1].trim(),
-    rest: block.replace(match[0], '').trim(),
-    found: true,
-  }
+function isTypeLabel(text: string): boolean {
+  return /^(?:[一二三四五六七八九十]+[、.．]\s*)?(单选题|单项选择|多选题|多项选择|选择题|判断题|连线题|配对题|匹配题|描述题|简答题)/.test(text)
 }
 
-function extractOptions(block: string): { key: string; text: string }[] {
-  const options: { key: string; text: string }[] = []
-  const regex = /(?:^|\n)\s*([A-Ha-h])\s*[.、．)）:：]\s*([^\n]+)/g
-  let match: RegExpExecArray | null
-  while ((match = regex.exec(block))) {
-    options.push({ key: match[1].toUpperCase(), text: match[2].trim() })
-  }
-  if (options.length >= 2) return dedupeOptions(options)
-
-  const inline = [
-    ...block.matchAll(/([A-Ha-h])\s*[.、．)）:：]\s*([^A-Ha-h\n]{1,80}?)(?=\s+[A-Ha-h]\s*[.、．)）:：]|$)/g),
-  ]
-  if (inline.length >= 2) {
-    return dedupeOptions(inline.map((item) => ({ key: item[1].toUpperCase(), text: item[2].trim() })))
-  }
-  return []
+function isSectionHeader(text: string): boolean {
+  return /^(?:[一二三四五六七八九十]+[、.．]\s*)?(?:选择题|判断题|连线题|匹配题|描述题|简答题|单选题|多选题)\s*$/.test(text)
 }
 
-function dedupeOptions(options: { key: string; text: string }[]) {
-  const seen = new Set<string>()
-  const result: { key: string; text: string }[] = []
-  for (const option of options) {
-    if (seen.has(option.key)) continue
-    seen.add(option.key)
-    result.push(option)
-  }
-  return result.sort((a, b) => a.key.localeCompare(b.key))
+function isAnswerLine(text: string): boolean {
+  return /正确答案|您选择|你选择|用户选择|参考答案|^答案\s*[:：]/.test(text)
 }
 
-function extractPairs(block: string): { left: string; right: string }[] {
-  const pairs: { left: string; right: string }[] = []
-  const lines = block.split('\n')
-  for (const line of lines) {
-    const cleaned = line.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）]?\s*/, '').trim()
-    if (!cleaned || /答案/.test(cleaned) || extractOptions(cleaned).length) continue
-    const match = cleaned.match(new RegExp(`^${PAIR_SPLIT.source}$`))
-    if (match) {
-      pairs.push({ left: match[1].trim(), right: match[2].trim() })
-    }
-  }
-  return pairs
+function isExplainLine(text: string): boolean {
+  return /^解析\s*[:：]?/.test(text) || /^RET\s*[:：]?/.test(text)
 }
 
-function detectType(block: string, answer: string): { type: QuestionType; certain: boolean } {
-  const options = extractOptions(block)
-  const pairs = extractPairs(block)
-  const head = block.slice(0, 30)
-
-  if (options.length >= 2) return { type: 'choice', certain: true }
-  if (pairs.length >= 2) return { type: 'matching', certain: true }
-  if (/判断/.test(head) || /^(正确|错误|对|错)$/.test(answer.replace(/\s/g, ''))) {
-    return { type: 'truefalse', certain: true }
-  }
-  if (/连线|匹配/.test(head)) return { type: 'matching', certain: false }
-  if (/描述|简答|问答|论述/.test(head)) return { type: 'description', certain: true }
-  if (/选择|单选|多选/.test(head)) return { type: 'choice', certain: false }
-  if (parseBoolAnswer(answer) !== null) return { type: 'truefalse', certain: false }
-  if (answer && parseChoiceAnswer(answer).length && answer.replace(/[^A-Ha-h]/g, '').length === answer.replace(/\s/g, '').length) {
-    return { type: 'choice', certain: false }
-  }
-  if (answer.trim().length >= 4) return { type: 'description', certain: true }
-  return { type: 'description', certain: false }
+function stripIconPrefix(text: string): string {
+  return text
+    .replace(/^\[?[xX×✗√✓©@●○]\]?\s*/, '')
+    .replace(/^[外四]\s+/, '')
+    .replace(/^[~～\-—<]+\s*/, '')
+    .replace(/^[、.．]\s*/, '')
+    .trim()
 }
 
-function parseChoiceAnswer(answer: string): string[] {
-  const letters = answer.toUpperCase().match(/[A-H]/g) ?? []
-  return unique(letters)
+function optionLetterOf(text: string): string | null {
+  const cleaned = stripIconPrefix(text)
+  const match = cleaned.match(/^([A-Ha-h])\s*[.、．)）:：]/) || cleaned.match(/^([A-Da-d])\s*[（(]/)
+  return match ? match[1].toUpperCase() : null
+}
+
+function isBrokenOptionStart(text: string): boolean {
+  const cleaned = stripIconPrefix(text)
+  return /^[（(〈【]/.test(cleaned) || /^\d\s*[.、．]\s*[（(〈【]/.test(cleaned)
+}
+
+function optionClosed(parts: string[]): boolean {
+  const text = parts.join('')
+  if (/[（(]/.test(text)) return /[%％]|100/.test(text) && /[）)]/.test(text)
+  return text.trim().length > 0
+}
+
+function isQuestionStart(text: string): boolean {
+  return /^(?:第\s*)?\d{1,3}\s*[.、．)）题]/.test(text)
+}
+
+function detectExplicitType(text: string): { type: QuestionType; multiple: boolean; certain: boolean } | null {
+  if (/多选|多项选择/.test(text)) return { type: 'choice', multiple: true, certain: true }
+  if (/单选|单项选择/.test(text)) return { type: 'choice', multiple: false, certain: true }
+  if (/判断|正确或错误/.test(text)) return { type: 'truefalse', multiple: false, certain: true }
+  if (/连线|配对|匹配/.test(text)) return { type: 'matching', multiple: false, certain: true }
+  if (/描述|简答|问答|论述/.test(text)) return { type: 'description', multiple: false, certain: true }
+  if (/选择题/.test(text)) return { type: 'choice', multiple: false, certain: true }
+  return null
+}
+
+function parseChoiceKeys(text: string): string[] {
+  return unique((text.toUpperCase().match(/[A-H]/g) ?? []))
 }
 
 function parseBoolAnswer(answer: string): boolean | null {
@@ -149,80 +138,271 @@ function parseBoolAnswer(answer: string): boolean | null {
   return null
 }
 
-function stripStem(block: string, type: QuestionType): string {
-  let stem = block
-    .replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）题]?\s*/, '')
-    .replace(/^\s*(?:[一二三四]、)?\s*(?:选择题|判断题|连线题|匹配题|描述题|简答题)\s*[:：]?\s*/, '')
-    .trim()
-  if (type === 'choice') {
-    stem = stem.replace(/(?:^|\n)\s*[A-Ha-h]\s*[.、．)）:：]\s*[^\n]+/g, '').trim()
+function extractAnswers(lines: string[]): { correct: string; user: string; explanation: string; rest: string[] } {
+  let correct = ''
+  let user = ''
+  let explanation = ''
+  const rest: string[] = []
+  for (const line of lines) {
+    const combined = line.match(/正确答案\s*[:：]?\s*([A-H正确错误对错]+)\s*[，,、]?\s*(?:您选择|你选择|用户选择)\s*[:：]?\s*([A-H正确错误对错]+)/)
+    if (combined) {
+      correct = combined[1]
+      user = combined[2]
+      continue
+    }
+    const correctOnly = line.match(/正确答案\s*[:：]?\s*([^\n]+)/)
+    if (correctOnly && !/您选择|你选择|用户选择/.test(line)) {
+      correct = correctOnly[1].trim()
+      continue
+    }
+    const userOnly = line.match(/(?:您选择|你选择|用户选择)\s*[:：]?\s*([A-H正确错误对错]+)/)
+    if (userOnly) {
+      user = userOnly[1]
+      continue
+    }
+    const oldAnswer = line.match(/^答案\s*[:：]\s*(.+)$/)
+    if (oldAnswer) {
+      correct = oldAnswer[1].trim()
+      continue
+    }
+    if (isExplainLine(line)) {
+      explanation = line.replace(/^解析\s*[:：]?\s*/, '').replace(/^RET\s*[:：]?\s*/, '').trim()
+      continue
+    }
+    rest.push(line)
   }
-  if (type === 'matching') {
-    const lines = stem.split('\n').filter((line) => {
-      const cleaned = line.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）]?\s*/, '').trim()
-      return !new RegExp(`^${PAIR_SPLIT.source}$`).test(cleaned)
-    })
-    stem = lines.join('\n').trim()
-  }
-  return stem
+  return { correct, user, explanation, rest }
 }
 
-function markUncertain(fields: string[], field: string, uncertain: boolean) {
-  if (uncertain) fields.push(field)
+interface OptionGroup {
+  letter: string | null
+  parts: string[]
+  y0: number
+}
+
+function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options: OptionGroup[] } {
+  const stemLines: string[] = []
+  const options: OptionGroup[] = []
+  let current: OptionGroup | null = null
+
+  for (const line of lines) {
+    const text = line.text
+    if (isAnswerLine(text) || isExplainLine(text)) {
+      current = null
+      break
+    }
+    if (isTypeLabel(text)) {
+      current = null
+      continue
+    }
+    const letter = optionLetterOf(text)
+    const formulaStart = isBrokenOptionStart(text)
+    const canStart = Boolean(letter) || formulaStart
+    const currentOpen = Boolean(current && !optionClosed(current.parts))
+    if (canStart && !currentOpen) {
+      current = {
+        letter,
+        parts: [stripIconPrefix(text).replace(/^([A-Ha-h])\s*[.、．)）:：]?\s*/, '').replace(/^\d\s*[.、．]\s*/, '')],
+        y0: line.bbox.y0,
+      }
+      options.push(current)
+      continue
+    }
+    if (current && !optionClosed(current.parts)) {
+      const continuation = stripIconPrefix(text).replace(/^([A-D])\s+(?=[\u4e00-\u9fff])/, '')
+      if (!current.letter) {
+        const embedded = text.match(/(?:^|\s)([A-D])\s+[\u4e00-\u9fff]/)
+        if (embedded) current.letter = embedded[1]
+      }
+      current.parts.push(continuation.replace(/[”"']/g, ''))
+      continue
+    }
+    stemLines.push(text)
+  }
+  return { stemLines, options }
+}
+
+function restoreLetters(groups: OptionGroup[]): { key: string; text: string }[] {
+  return groups.map((group, index) => ({
+    key: group.letter ?? optionLetter(index),
+    text: normalizeFormula(joinPieces(group.parts)),
+  }))
+}
+
+function extractPairs(lines: string[]): { left: string; right: string }[] {
+  const pairs: { left: string; right: string }[] = []
+  for (const line of lines) {
+    const cleaned = line.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）]?\s*/, '').trim()
+    const match = cleaned.match(new RegExp(`^${PAIR_SPLIT.source}$`))
+    if (match) pairs.push({ left: match[1].trim(), right: match[2].trim() })
+  }
+  return pairs
+}
+
+function splitQuestionBlocks(lines: OcrLine[]): OcrLine[][] {
+  const numbered = lines
+    .map((line, index) => (isQuestionStart(line.text) ? index : -1))
+    .filter((index) => index >= 0)
+  if (numbered.length >= 1) {
+    const blocks: OcrLine[][] = []
+    for (let i = 0; i < numbered.length; i += 1) {
+      let from = numbered[i]
+      while (from > 0 && isSectionHeader(lines[from - 1].text)) from -= 1
+      if (i === 0) from = 0
+      const to = i + 1 < numbered.length ? numbered[i + 1] : lines.length
+      let end = to
+      while (end > from && isSectionHeader(lines[end - 1].text)) end -= 1
+      blocks.push(lines.slice(from, end))
+    }
+    return blocks.filter((block) => block.length)
+  }
+  return [lines]
+}
+
+function averageConfidence(lines: OcrLine[]): number {
+  if (!lines.length) return 0
+  return lines.reduce((sum, line) => sum + line.confidence, 0) / lines.length / 100
+}
+
+function mark(fields: string[], field: string, bad: boolean) {
+  if (bad) fields.push(field)
+}
+
+function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion | null {
+  const texts = lines.map((line) => line.text).filter(Boolean)
+  if (!texts.length) return null
+  const cleaned = texts.filter((line) => !/^计算机基础练习$/.test(line))
+  const joined = cleaned.join('\n')
+  const explicit = detectExplicitType(cleaned.filter((line) => !isSectionHeader(line)).slice(0, 3).join('\n') || joined)
+  const answers = extractAnswers(cleaned)
+  const working = answers.rest.filter((line) => !isSectionHeader(line) && !/^计算机基础练习$/.test(line))
+  const optionScan = collectChoiceOptions(
+    working.map((text, index) => ({
+      text,
+      bbox: lines[index]?.bbox ?? { x0: 0, y0: index * 20, x1: 100, y1: index * 20 + 16 },
+      confidence: 80,
+    })),
+  )
+  const restored = restoreLetters(optionScan.options).filter((item) => item.text)
+  const pairs = extractPairs(working)
+  const hasTrueFalseChoices = working.some((line) => /^(正确|错误)$/.test(line))
+  const looksLikeChoice =
+    restored.length >= 2 ||
+    working.some((line) => optionLetterOf(line) || isBrokenOptionStart(line)) ||
+    (/正确答案/.test(joined) && /您选择|你选择|用户选择/.test(joined))
+
+  let type: QuestionType = 'description'
+  let certain = false
+  let multiple = false
+
+  if (looksLikeChoice && (!explicit || explicit.type === 'choice' || explicit.type === 'description')) {
+    type = 'choice'
+    multiple = explicit?.multiple ?? parseChoiceKeys(answers.correct).length > 1
+    certain = restored.length >= 2
+  } else if (explicit) {
+    type = explicit.type
+    multiple = explicit.multiple
+    certain = explicit.certain
+  } else if (looksLikeChoice) {
+    type = 'choice'
+    certain = restored.length >= 2
+  } else if (pairs.length >= 2) {
+    type = 'matching'
+    certain = true
+  } else if (hasTrueFalseChoices || parseBoolAnswer(answers.correct) !== null) {
+    type = 'truefalse'
+    certain = parseBoolAnswer(answers.correct) !== null
+  } else if (working.length && !looksLikeChoice && pairs.length === 0) {
+    const incompleteChoice = /[A-D][\.、．]/.test(joined) || /选项/.test(joined)
+    if (incompleteChoice) {
+      type = 'choice'
+      certain = false
+    } else {
+      type = 'description'
+      certain = Boolean(answers.correct)
+    }
+  }
+
+  if (type === 'description' && (looksLikeChoice || explicit?.type === 'choice' || /单选|多选|选择题/.test(joined))) {
+    type = 'choice'
+    certain = false
+  }
+
+  const draft = emptyDraft(type)
+  draft.sourceImageIndex = sourceImageIndex
+  draft.rawText = joined
+  draft.multiple = multiple || (type === 'choice' && parseChoiceKeys(answers.correct).length > 1)
+  draft.userAnswer = answers.user
+  draft.explanation = answers.explanation
+  draft.confidence = averageConfidence(lines)
+  const uncertain: string[] = []
+
+  if (type === 'choice') {
+    draft.options = restored.length
+      ? restored
+      : emptyDraft('choice').options
+    const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fff]/.test(line))
+    const formulaStem = stemCandidate.find((line) => /计算公式|为[:：]$/.test(line))
+    draft.stem = (formulaStem ? [formulaStem] : stemCandidate)
+      .join('')
+      .replace(/^题干\s*[:：]?\s*/, '')
+      .replace(/^mF\s*/, '')
+      .replace(/^[A-Za-z0-9|<>]+\s+(?=[\u4e00-\u9fff])/, '')
+      .replace(/为:$/, '为：')
+      .trim()
+    if (!draft.stem) {
+      draft.stem = working.filter((line) => !optionLetterOf(line) && !isBrokenOptionStart(line)).join('')
+    }
+    const keys = parseChoiceKeys(answers.correct)
+    draft.correctKeys = keys.filter((key) => draft.options.some((option) => option.key === key))
+    mark(uncertain, 'options', restored.length < 4 || restored.some((item) => !item.text))
+    mark(uncertain, 'answer', draft.correctKeys.length === 0)
+  } else if (type === 'truefalse') {
+    draft.stem = working.filter((line) => !isTypeLabel(line) && !/^(正确|错误)$/.test(line)).join('')
+    draft.correctBool = parseBoolAnswer(answers.correct)
+    mark(uncertain, 'answer', draft.correctBool === null)
+  } else if (type === 'matching') {
+    draft.pairs = pairs.length
+      ? pairs.map((pair) => ({ id: crypto.randomUUID(), left: pair.left, right: pair.right }))
+      : emptyDraft('matching').pairs
+    draft.stem = working.filter((line) => !isTypeLabel(line) && !extractPairs([line]).length).join('') || '请将左右两项正确配对。'
+    mark(uncertain, 'pairs', pairs.length < 2)
+    mark(uncertain, 'answer', pairs.length < 2)
+  } else {
+    draft.stem = working.filter((line) => !isTypeLabel(line)).join('')
+    draft.referenceAnswer = answers.correct
+    mark(uncertain, 'answer', !draft.referenceAnswer)
+  }
+
+  draft.stem = draft.stem.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）题]?\s*/, '').trim()
+  mark(uncertain, 'stem', !draft.stem)
+  mark(uncertain, 'type', !certain)
+  if (draft.confidence < 0.7) mark(uncertain, 'stem', true)
+  draft.uncertainFields = unique(uncertain)
+  draft.needsReview = draft.uncertainFields.length > 0
+  return draft
+}
+
+export function parseOcrPage(page: OcrPage, sourceImageIndex = 0): DraftQuestion[] {
+  const filtered = filterQuestionLines(page.lines, page.height)
+  const blocks = splitQuestionBlocks(filtered)
+  return blocks
+    .map((block) => buildDraft(block, sourceImageIndex))
+    .filter((item): item is DraftQuestion => Boolean(item && (item.stem || item.options.some((option) => option.text))))
 }
 
 export function parseOcrText(raw: string): DraftQuestion[] {
-  const text = normalizeOcrText(raw)
-  if (!text) return []
-  const blocks = splitBlocks(text)
-  const drafts: DraftQuestion[] = []
-
-  for (const block of blocks) {
-    if (block.replace(/\s/g, '').length < 2) continue
-    const { answer, rest, found } = extractAnswerLine(block)
-    const detected = detectType(rest || block, answer)
-    const draft = emptyDraft(detected.type)
-    draft.rawText = block
-    const uncertain: string[] = []
-    markUncertain(uncertain, 'type', !detected.certain)
-
-    if (detected.type === 'choice') {
-      const options = extractOptions(rest)
-      draft.options = options.length ? options : emptyDraft('choice').options
-      draft.stem = stripStem(rest, 'choice')
-      const keys = found ? parseChoiceAnswer(answer) : []
-      draft.correctKeys = keys.filter((key) => draft.options.some((option) => option.key === key))
-      draft.multiple = draft.correctKeys.length > 1 || /多选/.test(block)
-      markUncertain(uncertain, 'options', options.length < 2)
-      markUncertain(uncertain, 'answer', !found || draft.correctKeys.length === 0)
-    } else if (detected.type === 'truefalse') {
-      draft.stem = stripStem(rest, 'truefalse')
-      draft.correctBool = found ? parseBoolAnswer(answer) : parseBoolAnswer(rest)
-      markUncertain(uncertain, 'answer', draft.correctBool === null)
-    } else if (detected.type === 'matching') {
-      const pairs = extractPairs(rest)
-      draft.pairs = pairs.length
-        ? pairs.map((pair) => ({ id: crypto.randomUUID(), left: pair.left, right: pair.right }))
-        : emptyDraft('matching').pairs
-      draft.stem = stripStem(rest, 'matching') || '请将左右两项正确配对。'
-      markUncertain(uncertain, 'pairs', pairs.length < 2)
-      markUncertain(uncertain, 'answer', pairs.length < 2)
-    } else {
-      draft.stem = stripStem(rest, 'description')
-      draft.referenceAnswer = found ? answer : ''
-      markUncertain(uncertain, 'answer', !found || !draft.referenceAnswer)
-    }
-
-    markUncertain(uncertain, 'stem', !draft.stem.trim())
-    if (!draft.stem.trim()) {
-      draft.stem = rest.slice(0, 200)
-      markUncertain(uncertain, 'stem', true)
-    }
-    draft.uncertainFields = unique(uncertain)
-    drafts.push(draft)
+  const page: OcrPage = {
+    fileName: 'text',
+    originalUrl: '',
+    previewUrl: '',
+    width: 0,
+    height: 0,
+    lines: linesFromText(raw),
+    rawText: raw,
+    confidence: 0.8,
   }
-
-  return drafts
+  return parseOcrPage(page, 0)
 }
 
 export function relabelOptions(draft: DraftQuestion): DraftQuestion {

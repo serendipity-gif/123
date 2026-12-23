@@ -79,8 +79,13 @@ export interface DraftQuestion {
   correctBool: boolean | null
   pairs: MatchPair[]
   referenceAnswer: string
+  userAnswer: string
+  explanation: string
+  confidence: number
+  needsReview: boolean
   uncertainFields: string[]
   rawText: string
+  sourceImageIndex: number
 }
 
 export function emptyDraft(type: QuestionType = 'choice'): DraftQuestion {
@@ -102,8 +107,13 @@ export function emptyDraft(type: QuestionType = 'choice'): DraftQuestion {
       { id: crypto.randomUUID(), left: '', right: '' },
     ],
     referenceAnswer: '',
+    userAnswer: '',
+    explanation: '',
+    confidence: 0,
+    needsReview: false,
     uncertainFields: [],
     rawText: '',
+    sourceImageIndex: 0,
   }
 }
 
@@ -122,8 +132,13 @@ export function questionToDraft(question: Question): DraftQuestion {
       ? question.pairs.map((item) => ({ ...item }))
       : emptyDraft('matching').pairs,
     referenceAnswer: question.referenceAnswer,
+    userAnswer: '',
+    explanation: '',
+    confidence: 1,
+    needsReview: question.uncertainFields.length > 0,
     uncertainFields: [...question.uncertainFields],
     rawText: '',
+    sourceImageIndex: 0,
   }
 }
 

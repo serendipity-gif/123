@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { ImageCrop } from '../components/ImageCrop'
 import { QuestionEditor } from '../components/QuestionEditor'
 import { createBank, nextTypeOrder, saveQuestions } from '../db'
 import { recognizeImages } from '../ocr/engine'
-import { parseOcrText } from '../ocr/parse'
-import { emptyDraft, type DraftQuestion, type Question } from '../types'
+import type { CropRect, OcrPage } from '../ocr/model'
+import { parseOcrPage } from '../ocr/parse'
+import { emptyDraft, TYPE_LABEL, type DraftQuestion, type Question } from '../types'
 
 interface CreateBankProps {
   onBack: () => void
@@ -14,12 +16,15 @@ interface CreateBankProps {
 export function CreateBank({ onBack, onSaved }: CreateBankProps) {
   const [name, setName] = useState('')
   const [files, setFiles] = useState<File[]>([])
+  const [crops, setCrops] = useState<Array<CropRect | undefined>>([])
+  const [cropIndex, setCropIndex] = useState(0)
+  const [pages, setPages] = useState<OcrPage[]>([])
   const [drafts, setDrafts] = useState<DraftQuestion[]>([])
-  const [rawText, setRawText] = useState('')
+  const [activeImage, setActiveImage] = useState(0)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
-  const [step, setStep] = useState<'setup' | 'review'>('setup')
+  const [step, setStep] = useState<'setup' | 'crop' | 'review'>('setup')
   const [pendingRemove, setPendingRemove] = useState<string | null>(null)
   const [confirmUncertain, setConfirmUncertain] = useState(false)
 
@@ -28,24 +33,21 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
     [drafts],
   )
 
-  async function runOcr() {
-    if (!files.length) {
-      setError('请先选择一张或多张图片。')
-      return
-    }
+  async function runOcr(nextCrops: Array<CropRect | undefined>) {
     setBusy(true)
     setError('')
     try {
-      const text = await recognizeImages(files, (info) => {
+      const recognized = await recognizeImages(files, nextCrops, (info) => {
         const pct = Math.round((info.progress || 0) * 100)
-        setProgress(`正在本地识别第 ${info.imageIndex + 1}/${info.imageCount} 张（${info.status} ${pct}%）`)
+        setProgress(`正在本地处理第 ${info.imageIndex + 1}/${info.imageCount} 张（${info.status} ${pct}%）`)
       })
-      setRawText(text)
-      const parsed = parseOcrText(text)
+      const parsed = recognized.flatMap((page, index) => parseOcrPage(page, index))
+      setPages(recognized)
       setDrafts(parsed)
+      setActiveImage(0)
       setStep('review')
       if (!parsed.length) {
-        setError('没有识别出可用题目。系统不会编造题目或答案，请对照原文手动添加。')
+        setError('没有识别出可用题目。系统不会编造题目或答案，请对照原图手动添加。')
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '本地识别失败，请重试或改为手动录入。')
@@ -57,7 +59,7 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
 
   function startManual() {
     setDrafts([emptyDraft('choice')])
-    setRawText('')
+    setPages([])
     setStep('review')
     setError('')
   }
@@ -96,8 +98,12 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
     }
   }
 
+  const visibleDrafts = pages.length
+    ? drafts.filter((item) => item.sourceImageIndex === activeImage)
+    : drafts
+
   return (
-    <main className="page">
+    <main className={`page ${step === 'review' ? 'wide-page' : ''}`}>
       <header className="topbar">
         <button type="button" className="btn ghost" onClick={onBack}>
           返回
@@ -118,24 +124,59 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
               type="file"
               accept="image/*"
               multiple
-              onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
+              onChange={(event) => {
+                const next = Array.from(event.target.files ?? [])
+                setFiles(next)
+                setCrops(next.map(() => undefined))
+              }}
             />
           </label>
           {files.length > 0 && <p className="muted">已选择 {files.length} 张图片</p>}
           <p className="hint">
-            识别结果只作辅助。无法确定的题型、题干、选项或答案会标记为待核对，不会自动编造。
+            识别前可框选题目区域。系统会预处理图片、过滤状态栏和广告，并把选项、正确答案、用户选择分开。无法确定的内容会标记为待人工确认。
           </p>
           {error && <p className="error">{error}</p>}
-          {progress && <p className="muted">{progress}</p>}
           <div className="choice-row">
-            <button type="button" className="btn primary" disabled={busy || !name.trim()} onClick={() => void runOcr()}>
-              {busy ? '识别中…' : '开始识别'}
+            <button
+              type="button"
+              className="btn primary"
+              disabled={busy || !name.trim() || !files.length}
+              onClick={() => {
+                setCropIndex(0)
+                setStep('crop')
+              }}
+            >
+              下一步：框选或识别
             </button>
             <button type="button" className="btn" disabled={busy || !name.trim()} onClick={startManual}>
               跳过识别，手动录入
             </button>
           </div>
         </section>
+      )}
+
+      {step === 'crop' && files[cropIndex] && (
+        <>
+          {progress && <p className="muted">{progress}</p>}
+          {error && <p className="error">{error}</p>}
+          <ImageCrop
+            file={files[cropIndex]}
+            index={cropIndex}
+            total={files.length}
+            onConfirm={(crop) => {
+              const next = [...crops]
+              next[cropIndex] = crop
+              setCrops(next)
+              if (cropIndex + 1 < files.length) setCropIndex(cropIndex + 1)
+              else void runOcr(next)
+            }}
+            onSkipAll={() => {
+              const next = files.map(() => undefined)
+              setCrops(next)
+              void runOcr(next)
+            }}
+          />
+        </>
       )}
 
       {step === 'review' && (
@@ -145,29 +186,57 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
               <span>题库名称</span>
               <input value={name} onChange={(event) => setName(event.target.value)} />
             </label>
-            <p className="hint">
-              请逐题核对。可改题干、选项、答案、题型，也可手动添加或删除题目。确认后才会写入本地题库。
-            </p>
+            <p className="hint">左侧为原图，右侧为解析结果。请核对题型、题干、选项和正确答案后再保存。</p>
             {uncertainCount > 0 && (
-              <p className="warn-text">有 {uncertainCount} 道题含待核对内容，保存前请人工确认。</p>
+              <p className="warn-text">有 {uncertainCount} 道题待人工确认，保存前请检查。</p>
             )}
             {error && <p className="error">{error}</p>}
-            {rawText && (
-              <details className="raw-ocr">
-                <summary>全部识别原文</summary>
-                <pre>{rawText}</pre>
-              </details>
-            )}
           </div>
-          {drafts.map((draft, index) => (
-            <QuestionEditor
-              key={draft.id}
-              indexLabel={`第 ${index + 1} 题`}
-              value={draft}
-              onChange={(next) => setDrafts((prev) => prev.map((item) => (item.id === next.id ? next : item)))}
-              onRemove={() => setPendingRemove(draft.id)}
-            />
-          ))}
+
+          <div className="ocr-review">
+            <aside className="ocr-original">
+              {pages[activeImage] ? (
+                <>
+                  <div className="choice-row">
+                    {pages.map((page, index) => (
+                      <button
+                        key={page.fileName + index}
+                        type="button"
+                        className={`btn tiny ${index === activeImage ? 'primary' : ''}`}
+                        onClick={() => setActiveImage(index)}
+                      >
+                        图 {index + 1}
+                      </button>
+                    ))}
+                  </div>
+                  <img src={pages[activeImage].originalUrl} alt={`原图 ${activeImage + 1}`} />
+                  <details className="raw-ocr">
+                    <summary>识别原文</summary>
+                    <pre>{pages[activeImage].rawText}</pre>
+                  </details>
+                </>
+              ) : (
+                <p className="muted">手动录入，无原图。</p>
+              )}
+            </aside>
+            <div className="ocr-parsed">
+              {visibleDrafts.map((draft, index) => (
+                <div key={draft.id}>
+                  <p className="muted">
+                    识别题型：{draft.type === 'choice' ? (draft.multiple ? '多选题' : '单选题') : TYPE_LABEL[draft.type]}
+                    {draft.needsReview ? ' · 待人工确认' : ''}
+                  </p>
+                  <QuestionEditor
+                    indexLabel={`第 ${index + 1} 题`}
+                    value={draft}
+                    onChange={(next) => setDrafts((prev) => prev.map((item) => (item.id === next.id ? next : item)))}
+                    onRemove={() => setPendingRemove(draft.id)}
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
           <div className="choice-row sticky-actions">
             <button type="button" className="btn" onClick={() => setDrafts((prev) => [...prev, emptyDraft('choice')])}>
               手动添加题目
@@ -194,7 +263,7 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
       {confirmUncertain && (
         <ConfirmDialog
           title="仍有待核对内容"
-          message="部分题目的题型、题干或答案仍标记为待核对。系统不会替你补全答案。确认这些内容已经人工检查并保存吗？"
+          message="部分题目仍标记为待人工确认。系统不会替你补全答案。确认这些内容已经人工检查并保存吗？"
           confirmLabel="已核对，保存"
           onCancel={() => setConfirmUncertain(false)}
           onConfirm={() => void saveBank(true)}

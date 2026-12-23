@@ -30,7 +30,7 @@ export function QuestionEditor({ value, onChange, onRemove, indexLabel }: Questi
       <header className="editor-head">
         <strong>{indexLabel ?? '题目'}</strong>
         {value.uncertainFields.length > 0 && (
-          <span className="badge warn">待核对：{value.uncertainFields.map(fieldLabel).join('、')}</span>
+          <span className="badge warn">待人工确认：{value.uncertainFields.map(fieldLabel).join('、')}</span>
         )}
         {onRemove && (
           <button type="button" className="btn tiny danger" onClick={onRemove}>
@@ -211,6 +211,14 @@ export function QuestionEditor({ value, onChange, onRemove, indexLabel }: Questi
         </div>
       )}
 
+      {(value.userAnswer || value.explanation || value.confidence > 0) && (
+        <div className="ocr-meta">
+          {value.userAnswer && <p>识别到的用户选择：{value.userAnswer}（不会当作正确答案）</p>}
+          {value.explanation && <p>解析：{value.explanation}</p>}
+          {value.confidence > 0 && <p>识别置信度：{Math.round(value.confidence * 100)}%</p>}
+        </div>
+      )}
+
       {value.type === 'description' && (
         <label className="field">
           <span>参考答案 {uncertain.has('answer') && <em>待核对</em>}</span>
@@ -240,6 +248,7 @@ function fieldLabel(field: string): string {
     options: '选项',
     answer: '答案',
     pairs: '配对',
+    userAnswer: '用户选择',
   }
   return map[field] ?? field
 }
