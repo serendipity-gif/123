@@ -150,11 +150,11 @@ export async function cropBlob(file: Blob, crop: CropRect): Promise<Blob> {
   return canvasToBlob(canvas)
 }
 
-export async function preprocessImage(file: Blob, crop?: CropRect): Promise<PreparedImage> {
+export async function preprocessImage(file: Blob, crop?: CropRect, allowUpright = false): Promise<PreparedImage> {
   const image = await loadImage(file)
   const originalUrl = await fileToObjectUrl(file)
   let canvas = drawCropped(image, crop)
-  canvas = maybeUpright(canvas)
+  if (allowUpright && image.naturalWidth > image.naturalHeight * 1.15) canvas = maybeUpright(canvas)
   canvas = upscaleIfSmall(canvas)
 
   const ctx = canvas.getContext('2d')

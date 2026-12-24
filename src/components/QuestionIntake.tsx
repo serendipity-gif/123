@@ -32,6 +32,55 @@ function typeLabel(draft: DraftQuestion): string {
   return draft.type === 'choice' ? (draft.multiple ? '多选题' : '单选题') : TYPE_LABEL[draft.type]
 }
 
+function QuestionRegionImage({
+  page,
+  region,
+  alt,
+}: {
+  page: OcrPage
+  region?: DraftQuestion['sourceRegion']
+  alt: string
+}) {
+  const [url, setUrl] = useState(page.previewUrl || page.originalUrl)
+
+  useEffect(() => {
+    if (!region || !page.previewUrl || page.width <= 0 || page.height <= 0) {
+      setUrl(page.previewUrl || page.originalUrl)
+      return
+    }
+    let cancelled = false
+    const image = new Image()
+    image.onload = () => {
+      if (cancelled) return
+      const scaleX = image.naturalWidth / page.width
+      const scaleY = image.naturalHeight / page.height
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(region.width * scaleX))
+      canvas.height = Math.max(1, Math.round(region.height * scaleY))
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(
+        image,
+        region.x * scaleX,
+        region.y * scaleY,
+        region.width * scaleX,
+        region.height * scaleY,
+        0,
+        0,
+        canvas.width,
+        canvas.height,
+      )
+      setUrl(canvas.toDataURL('image/png'))
+    }
+    image.src = page.previewUrl
+    return () => {
+      cancelled = true
+    }
+  }, [page, region])
+
+  return <img src={url} alt={alt} />
+}
+
 export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: QuestionIntakeProps) {
   const restored = loadIntakeMemory()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -492,10 +541,14 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
                   <>
                     <p className="muted">
                       图 {currentDraft.sourceImageIndex + 1}
-                      {crops[currentDraft.sourceImageIndex] ? ' · 框选区域' : ' · 原图'}
+                      {currentDraft.sourceRegion ? ' · 本题区域' : crops[currentDraft.sourceImageIndex] ? ' · 框选区域' : ' · 原图'}
                       {currentPage.error ? ' · 识别失败' : ''}
                     </p>
-                    <img src={currentPage.originalUrl} alt={`题目原图 ${currentDraft.sourceImageIndex + 1}`} />
+                    <QuestionRegionImage
+                      page={currentPage}
+                      region={currentDraft.sourceRegion}
+                      alt={`题目区域 ${reviewIndex + 1}`}
+                    />
                     {currentPage.error && <p className="error">这张图片识别失败，已单独标记，不影响其他题目。</p>}
                   </>
                 ) : (

@@ -74,7 +74,7 @@ function looksLikePhone(image: HTMLImageElement, rows: RowStat[]): boolean {
   if (aspect < 1.45) return false
   const topBright = bandMean(rows, 0, Math.round(rows.length * 0.06), 'bright')
   const midBright = bandMean(rows, Math.round(rows.length * 0.35), Math.round(rows.length * 0.55), 'bright')
-  return topBright > 40 && midBright > 150
+  return topBright > 40 && midBright > 150 && topBright + 20 < midBright
 }
 
 function skipColorBand(rows: RowStat[], start: number, limit: number): number {

@@ -72,7 +72,7 @@ function collectLines(data: {
 }
 
 async function ocrBlob(worker: Worker, blob: Blob): Promise<{ lines: OcrLine[]; text: string; confidence: number; width: number; height: number; previewUrl: string; originalUrl: string }> {
-  const prepared = await preprocessImage(blob)
+  const prepared = await preprocessImage(blob, undefined, false)
   const result = await worker.recognize(prepared.blob, {}, { text: true, blocks: true })
   return {
     lines: collectLines(result.data),
@@ -97,6 +97,7 @@ async function refineCropWithOcr(
   image.close()
   const cropped = await cropBlob(file, safe)
   const located = await ocrBlob(worker, cropped)
+  if (!/计算公式|您选择|正确答案|本人作答|全站作答|1\s*\/\s*80/.test(located.text)) return safe
   const band = findQuestionBand(located.lines, located.height)
   if (!band) return safe
   const bitmap = await createImageBitmap(cropped)
@@ -185,7 +186,9 @@ export async function recognizeImages(
       }
 
       const band = findQuestionBand(first.lines, first.height)
-      if (band && band.y0 > first.height * 0.04) {
+      const firstQuestionCount = (first.text.match(/(?:^|\n)\s*(?:[（(][^）)\n]{0,6}[）)]\s*)?\d{1,3}\s*[,，.、．)）]/g) || []).length
+      const phoneLike = /计算公式|您选择|正确答案/.test(first.text)
+      if (band && band.y0 > first.height * 0.04 && firstQuestionCount < 2 && phoneLike) {
         onProgress?.({ status: 'recrop', progress: 0.4, imageIndex: i, imageCount: files.length })
         const image = await createImageBitmap(source)
         const scaleY = image.height / first.height
@@ -198,7 +201,10 @@ export async function recognizeImages(
         image.close()
         const cropped = await cropBlob(source, crop)
         const second = await ocrBlob(worker, cropped)
-        if (/计算公式|正确答案|您选择|[（(]|答案/.test(second.text)) {
+        const secondLooksBetter =
+          second.confidence >= first.confidence - 0.05 &&
+          /计算公式|正确答案|您选择|[（(]|答案|(?:^|\n)\s*\d{1,3}\s*[.、．)）]/.test(second.text)
+        if (secondLooksBetter) {
           chosen = {
             ...second,
             originalUrl: chosen.originalUrl,

@@ -80,7 +80,7 @@ function isTypeLabel(text: string): boolean {
 }
 
 function isSectionHeader(text: string): boolean {
-  return /^(?:[一二三四五六七八九十]+[、.．]\s*)?(?:选择题|判断题|连线题|匹配题|描述题|简答题|单选题|多选题)\s*$/.test(text)
+  return /^(?:[一二三四五六七八九十]+[、.．]\s*)?(?:单项选择题|多项选择题|选择题|判断题|连线题|匹配题|描述题|简答题|单选题|多选题)/.test(text)
 }
 
 function isAnswerLine(text: string): boolean {
@@ -102,13 +102,18 @@ function stripIconPrefix(text: string): string {
 
 function optionLetterOf(text: string): string | null {
   const cleaned = stripIconPrefix(text)
-  const match = cleaned.match(/^([A-Ha-h])\s*[.、．)）:：]/) || cleaned.match(/^([A-Da-d])\s*[（(]/)
+  const match =
+    cleaned.match(/^([A-Ha-h])\s*[.、．)）:：]/) ||
+    cleaned.match(/^([A-Da-d])\s*[（(]/) ||
+    cleaned.match(/^([A-D])\s+(?=[A-Za-z0-9\u4e00-\u9fff+\-−√{])/)
   return match ? match[1].toUpperCase() : null
 }
 
 function isBrokenOptionStart(text: string): boolean {
   const cleaned = stripIconPrefix(text)
-  return /^[（(〈【]/.test(cleaned) || /^\d\s*[.、．]\s*[（(〈【]/.test(cleaned)
+  if (isQuestionStart(cleaned)) return false
+  if (/^[（(〈【]/.test(cleaned) && /数目|数量|次数|实施|审核|递交|[%％]|×|\/|健康检查/.test(cleaned)) return true
+  return /^\d\s*[.、．]\s*[（(〈【]/.test(cleaned)
 }
 
 function optionClosed(parts: string[]): boolean {
@@ -126,7 +131,41 @@ function looksLikeOptionBody(text: string): boolean {
 }
 
 function isQuestionStart(text: string): boolean {
-  return /^(?:第\s*)?\d{1,3}\s*[.、．)）题]/.test(text)
+  return (
+    /^(?:第\s*)?\d{1,3}\s*[,，.、．)）题]/.test(text) ||
+    /^[（(]\s*\d{1,3}\s*[）)]/.test(text) ||
+    /^[（(][^）)]{0,6}[）)]\s*\d{1,3}\s*[.、．]?/.test(text) ||
+    /^\d{1,2}\s+[A-Za-z\u4e00-\u9fff]/.test(text)
+  )
+}
+
+function isDividerLine(text: string): boolean {
+  return /^[-—_.=]{4,}$/.test(text)
+}
+
+function expandInlineOptions(lines: OcrLine[]): OcrLine[] {
+  const next: OcrLine[] = []
+  for (const line of lines) {
+    const matches = [...line.text.matchAll(/(?:^|\s)([A-Da-d])\s*[.、．)）]/g)]
+    if (matches.length < 2) {
+      next.push(line)
+      continue
+    }
+    const parts = line.text.split(/(?=(?:^|\s)[A-Da-d]\s*[.、．)）])/).map((part) => part.trim()).filter(Boolean)
+    const width = Math.max(1, line.bbox.x1 - line.bbox.x0)
+    parts.forEach((part, index) => {
+      next.push({
+        ...line,
+        text: part,
+        bbox: {
+          ...line.bbox,
+          x0: line.bbox.x0 + (width * index) / parts.length,
+          x1: line.bbox.x0 + (width * (index + 1)) / parts.length,
+        },
+      })
+    })
+  }
+  return next
 }
 
 function detectExplicitType(text: string): { type: QuestionType; multiple: boolean; certain: boolean } | null {
@@ -213,6 +252,11 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
       current = null
       continue
     }
+    if (isQuestionStart(text)) {
+      current = null
+      stemLines.push(text)
+      continue
+    }
     const letter = optionLetterOf(text)
     const formulaStart = isBrokenOptionStart(text)
     const unlabeledBody = Boolean(current && optionClosed(current.parts) && looksLikeOptionBody(text))
@@ -221,7 +265,7 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
     if (canStart && (!currentOpen || Boolean(letter))) {
       current = {
         letter,
-        parts: [stripIconPrefix(text).replace(/^([A-Ha-h])\s*[.、．)）:：]?\s*/, '').replace(/^\d\s*[.、．]\s*/, '')],
+        parts: [stripIconPrefix(text).replace(/^([A-Ha-h])\s*[.、．)）:：]?\s*/, '').replace(/^\d{1,2}\s*[.、．]\s*(?=[（(A-Da-d])/, '')],
         y0: line.bbox.y0,
         confidence: line.confidence,
         samples: 1,
@@ -229,7 +273,11 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
       options.push(current)
       continue
     }
-    if (current && !optionClosed(current.parts)) {
+    if (current && options.length >= 4 && current === options[options.length - 1] && !/[%％]|×100|[（(〈【\/]/.test(text)) {
+      current = null
+      if (!optionLetterOf(text) && !isQuestionStart(text) && text.length <= 12) continue
+    }
+    if (current && !optionLetterOf(text) && !isQuestionStart(text)) {
       const continuation = stripIconPrefix(text).replace(/^([A-D])\s+(?=[\u4e00-\u9fff])/, '')
       if (!current.letter) {
         const embedded = text.match(/(?:^|\s)([A-D])\s+[\u4e00-\u9fff]/)
@@ -245,10 +293,15 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
   return { stemLines, options }
 }
 
+function normalizeOptionText(text: string): string {
+  if (/[%％]|×\s*100|[（(].*[）)]/.test(text) && /[\u4e00-\u9fff]/.test(text)) return normalizeFormula(text)
+  return text.replace(/\s+/g, ' ').trim()
+}
+
 function restoreLetters(groups: OptionGroup[]): { key: string; text: string; confidence: number }[] {
   return groups.map((group, index) => ({
     key: group.letter ?? optionLetter(index),
-    text: normalizeFormula(joinPieces(group.parts)),
+    text: normalizeOptionText(joinPieces(group.parts)),
     confidence: group.samples ? group.confidence / group.samples : 0,
   }))
 }
@@ -258,29 +311,122 @@ function extractPairs(lines: string[]): { left: string; right: string }[] {
   for (const line of lines) {
     const cleaned = line.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）]?\s*/, '').trim()
     const match = cleaned.match(new RegExp(`^${PAIR_SPLIT.source}$`))
-    if (match) pairs.push({ left: match[1].trim(), right: match[2].trim() })
+    if (match) {
+      pairs.push({ left: match[1].trim(), right: match[2].trim() })
+      continue
+    }
+    const spaced = cleaned.match(/^([\u4e00-\u9fffA-Za-z]{1,12})\s+([\u4e00-\u9fffA-Za-z]{1,12})$/)
+    if (spaced && !optionLetterOf(cleaned) && !isQuestionStart(cleaned)) {
+      pairs.push({ left: spaced[1], right: spaced[2] })
+    }
   }
   return pairs
 }
 
-function splitQuestionBlocks(lines: OcrLine[]): OcrLine[][] {
-  const numbered = lines
-    .map((line, index) => (isQuestionStart(line.text) ? index : -1))
-    .filter((index) => index >= 0)
-  if (numbered.length >= 1) {
-    const blocks: OcrLine[][] = []
-    for (let i = 0; i < numbered.length; i += 1) {
-      let from = numbered[i]
-      while (from > 0 && isSectionHeader(lines[from - 1].text)) from -= 1
-      if (i === 0) from = 0
-      const to = i + 1 < numbered.length ? numbered[i + 1] : lines.length
-      let end = to
-      while (end > from && isSectionHeader(lines[end - 1].text)) end -= 1
-      blocks.push(lines.slice(from, end))
-    }
-    return blocks.filter((block) => block.length)
+function extractColumnPairs(lines: OcrLine[]): { left: string; right: string }[] {
+  const pairs: { left: string; right: string }[] = []
+  const rows: OcrLine[][] = []
+  for (const line of lines) {
+    const row = rows[rows.length - 1]
+    const rowBottom = row ? Math.max(...row.map((item) => item.bbox.y1)) : 0
+    if (row && line.bbox.y0 < rowBottom - 4) row.push(line)
+    else rows.push([line])
   }
-  return [lines]
+  for (const row of rows) {
+    const ordered = [...row].sort((a, b) => a.bbox.x0 - b.bbox.x0)
+    if (ordered.length >= 2 && !optionLetterOf(ordered[0].text) && !isQuestionStart(ordered[0].text)) {
+      pairs.push({ left: ordered[0].text, right: ordered[ordered.length - 1].text })
+    }
+  }
+  return pairs
+}
+
+function medianLineHeight(lines: OcrLine[]): number {
+  const heights = lines.map((line) => Math.max(1, line.bbox.y1 - line.bbox.y0)).sort((a, b) => a - b)
+  return heights[Math.floor(heights.length / 2)] || 16
+}
+
+function splitQuestionBlocks(lines: OcrLine[]): Array<{ lines: OcrLine[]; sectionType: string }> {
+  const expanded = expandInlineOptions(lines)
+  const starts: number[] = []
+  let seenOption = false
+  let sawAnswer = false
+  const gap = medianLineHeight(expanded) * 1.8
+
+  for (let i = 0; i < expanded.length; i += 1) {
+    const text = expanded[i].text
+    if (isSectionHeader(text) || isDividerLine(text)) {
+      seenOption = false
+      continue
+    }
+    if (isAnswerLine(text)) {
+      sawAnswer = true
+      seenOption = false
+      continue
+    }
+    const letter = optionLetterOf(text)
+    const prev = expanded[i - 1]
+    const largeGap = Boolean(prev && expanded[i].bbox.y0 - prev.bbox.y1 > gap)
+    if (isQuestionStart(text)) {
+      starts.push(i)
+      seenOption = false
+      sawAnswer = false
+      continue
+    }
+    if (letter === 'A' && (seenOption || largeGap || sawAnswer) && (starts.length || sawAnswer)) {
+      if (!starts.length) starts.push(0)
+      starts.push(i)
+      seenOption = true
+      sawAnswer = false
+      continue
+    }
+    if (letter) seenOption = true
+  }
+
+  if (!starts.length) return expanded.length ? [{ lines: expanded, sectionType: '' }] : []
+
+  const blocks: Array<{ lines: OcrLine[]; sectionType: string }> = []
+  for (let i = 0; i < starts.length; i += 1) {
+    const from = starts[i]
+    const to = i + 1 < starts.length ? starts[i + 1] : expanded.length
+    let sectionType = ''
+    for (let j = from - 1; j >= 0; j -= 1) {
+      if (isSectionHeader(expanded[j].text) || isTypeLabel(expanded[j].text)) {
+        sectionType = expanded[j].text
+        break
+      }
+      if (isQuestionStart(expanded[j].text)) break
+    }
+    const slice = expanded.slice(from, to).filter((line) => !isDividerLine(line.text) && !isSectionHeader(line.text))
+    while (
+      slice.length &&
+      !isQuestionStart(slice[0].text) &&
+      !optionLetterOf(slice[0].text) &&
+      !isAnswerLine(slice[0].text) &&
+      !/[?？]/.test(slice[0].text) &&
+      slice[0].text.length <= 12
+    ) {
+      slice.shift()
+    }
+    if (sectionType) {
+      slice.unshift({
+        text: sectionType,
+        bbox: slice[0]?.bbox ?? expanded[from].bbox,
+        confidence: 90,
+      })
+    }
+    if (slice.length) blocks.push({ lines: slice, sectionType })
+  }
+  return blocks
+}
+
+function blockRegion(lines: OcrLine[], pageWidth: number, pageHeight: number) {
+  if (!lines.length || pageWidth <= 0 || pageHeight <= 0) return undefined
+  const x0 = 0
+  const y0 = Math.max(0, Math.min(...lines.map((line) => line.bbox.y0)) - 8)
+  const x1 = pageWidth
+  const y1 = Math.min(pageHeight, Math.max(...lines.map((line) => line.bbox.y1)) + 8)
+  return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) }
 }
 
 function averageConfidence(lines: OcrLine[]): number {
@@ -292,12 +438,17 @@ function mark(fields: string[], field: string, bad: boolean) {
   if (bad) fields.push(field)
 }
 
-function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion | null {
+function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, pageHeight = 0): DraftQuestion | null {
   const texts = lines.map((line) => line.text).filter(Boolean)
   if (!texts.length) return null
-  const cleaned = texts.filter((line) => !/^计算机基础练习$/.test(line))
+  const cleaned = texts.filter(
+    (line) =>
+      !/^计算机基础练习$/.test(line) &&
+      !/注意事项|答题前|每日练\s*\d+\s*题|第\s*\d+\s*页|考试时间|满分\s*[:：]?\s*\d+|科目\s*[:：]/.test(line) &&
+      !/^[\u4e00-\u9fffA-Za-z0-9]{2,16}(练习卷|模拟卷|测试卷|试卷|考试卷)$/.test(line),
+  )
   const joined = cleaned.join('\n')
-  const explicit = detectExplicitType(cleaned.filter((line) => !isSectionHeader(line)).slice(0, 3).join('\n') || joined)
+  const explicit = detectExplicitType(cleaned.filter((line) => isSectionHeader(line) || isTypeLabel(line)).slice(0, 2).join('\n') || cleaned.slice(0, 3).join('\n') || joined)
   const answers = extractAnswers(cleaned)
   const working = answers.rest.filter((line) => !isSectionHeader(line) && !/^计算机基础练习$/.test(line))
   const workingLines = working.map((text, index) => {
@@ -313,7 +464,14 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
   const optionScan = collectChoiceOptions(workingLines)
   const restored = restoreLetters(optionScan.options).filter((item) => item.text)
   const pairs = extractPairs(working)
-  const hasTrueFalseChoices = working.some((line) => /^(正确|错误)$/.test(line))
+  const hasOptionLetters = working.some((line) => optionLetterOf(line))
+  const columnPairs =
+    pairs.length >= 2 || hasOptionLetters
+      ? pairs
+      : extractColumnPairs(workingLines.filter((line) => !isTypeLabel(line.text) && !isQuestionStart(line.text)))
+  const resolvedPairs = pairs.length >= 2 ? pairs : columnPairs
+  const hasTrueFalseChoices = working.some((line) => /^(正确|错误|对|错)$/.test(line))
+  const pairedTrueFalse = /正确/.test(joined) && /错误/.test(joined) || /(?:^|\s)对(?:\s|$)/.test(joined) && /(?:^|\s)错(?:\s|$)/.test(joined)
   const looksLikeChoice =
     restored.length >= 2 ||
     working.some((line) => optionLetterOf(line) || isBrokenOptionStart(line)) ||
@@ -323,23 +481,23 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
   let certain = false
   let multiple = false
 
-  if (looksLikeChoice && (!explicit || explicit.type === 'choice' || explicit.type === 'description')) {
+  if (restored.length >= 2) {
     type = 'choice'
     multiple = explicit?.multiple ?? parseChoiceKeys(answers.correct).length > 1
-    certain = restored.length >= 2
+    certain = true
+  } else if (resolvedPairs.length >= 2 && !looksLikeChoice && !working.some((line) => optionLetterOf(line))) {
+    type = 'matching'
+    certain = true
+  } else if (hasTrueFalseChoices || pairedTrueFalse || parseBoolAnswer(answers.correct) !== null) {
+    type = 'truefalse'
+    certain = Boolean(hasTrueFalseChoices || pairedTrueFalse || parseBoolAnswer(answers.correct) !== null)
   } else if (explicit) {
     type = explicit.type
     multiple = explicit.multiple
-    certain = explicit.certain
+    certain = explicit.certain && (explicit.type !== 'choice' || restored.length >= 2)
   } else if (looksLikeChoice) {
     type = 'choice'
     certain = restored.length >= 2
-  } else if (pairs.length >= 2) {
-    type = 'matching'
-    certain = true
-  } else if (hasTrueFalseChoices || parseBoolAnswer(answers.correct) !== null) {
-    type = 'truefalse'
-    certain = parseBoolAnswer(answers.correct) !== null
   } else if (working.length && !looksLikeChoice && pairs.length === 0) {
     const incompleteChoice = /[A-D][\.、．]/.test(joined) || /选项/.test(joined)
     const clearDescription = /请简述|请说明|简答|论述|描述题/.test(joined)
@@ -373,12 +531,12 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
 
   if (type === 'choice') {
     draft.options = restored.length
-      ? restored.map((item) => ({
-          key: item.key,
-          text: item.confidence < LOW_CONFIDENCE ? '' : item.text,
-        }))
+      ? ['A', 'B', 'C', 'D'].map((key) => {
+          const item = restored.find((option) => option.key === key)
+          return { key, text: item && item.confidence >= LOW_CONFIDENCE ? item.text : '' }
+        })
       : emptyDraft('choice').options
-    const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fff]/.test(line))
+    const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fffA-Za-z0-9=+\-−√∑]/.test(line))
     const formulaStem = stemCandidate.find((line) => /计算公式|为[:：]$/.test(line))
     draft.stem = (formulaStem ? [formulaStem] : stemCandidate)
       .join('')
@@ -396,23 +554,34 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
     mark(uncertain, 'options', restored.length < 4 || draft.options.some((item) => !item.text))
     mark(uncertain, 'answer', draft.correctKeys.length === 0)
   } else if (type === 'truefalse') {
-    draft.stem = working.filter((line) => !isTypeLabel(line) && !/^(正确|错误)$/.test(line)).join('')
+    draft.stem = working
+      .filter((line) => !isTypeLabel(line) && !/^(正确|错误|对|错)([“"'\s]*(正确|错误|对|错))*$/.test(line.replace(/\s+/g, '')))
+      .join('')
+      .replace(/正确[“"”']?错误$/, '')
+      .replace(/对[“"”']?错$/, '')
     draft.correctBool = parseBoolAnswer(answers.correct)
     mark(uncertain, 'answer', draft.correctBool === null)
   } else if (type === 'matching') {
-    draft.pairs = pairs.length
-      ? pairs.map((pair) => ({ id: crypto.randomUUID(), left: pair.left, right: pair.right }))
+    draft.pairs = resolvedPairs.length
+      ? resolvedPairs.map((pair) => ({ id: crypto.randomUUID(), left: pair.left, right: pair.right }))
       : emptyDraft('matching').pairs
-    draft.stem = working.filter((line) => !isTypeLabel(line) && !extractPairs([line]).length).join('') || '请将左右两项正确配对。'
-    mark(uncertain, 'pairs', pairs.length < 2)
-    mark(uncertain, 'answer', pairs.length < 2)
+    const pairTexts = new Set(resolvedPairs.flatMap((pair) => [pair.left, pair.right]))
+    draft.stem =
+      working
+        .filter((line) => !isTypeLabel(line) && !extractPairs([line]).length && !pairTexts.has(line))
+        .join('') || '请将左右两项正确配对。'
+    mark(uncertain, 'pairs', resolvedPairs.length < 2)
+    mark(uncertain, 'answer', resolvedPairs.length < 2)
   } else {
     draft.stem = working.filter((line) => !isTypeLabel(line)).join('')
     draft.referenceAnswer = answers.correct
     mark(uncertain, 'answer', !draft.referenceAnswer)
   }
 
-  draft.stem = draft.stem.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）题]?\s*/, '').trim()
+  draft.stem = draft.stem
+    .replace(/^[（(][^）)]{0,6}[）)]\s*/, '')
+    .replace(/^\s*(?:第\s*)?\d{1,3}\s*[,，.、．)）题]?\s*/, '')
+    .trim()
   if (/广告|正确率|本人作答|全站作答|开通会员|试题详解|收藏|分享/.test(draft.stem)) {
     draft.stem = ''
   }
@@ -425,15 +594,16 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
   if (!certain) mark(uncertain, 'manual', true)
   draft.uncertainFields = unique(uncertain)
   draft.needsReview = draft.uncertainFields.length > 0
+  draft.sourceRegion = blockRegion(lines, pageWidth, pageHeight)
   return draft
 }
 
 export function parseOcrPage(page: OcrPage, sourceImageIndex = 0): DraftQuestion[] {
-  const filtered = filterQuestionLines(page.lines, page.height)
+  const filtered = filterQuestionLines(page.lines, page.height, page.width)
   const blocks = splitQuestionBlocks(filtered)
   return blocks
-    .map((block) => buildDraft(block, sourceImageIndex))
-    .filter((item): item is DraftQuestion => Boolean(item && (item.stem || item.options.some((option) => option.text))))
+    .map((block) => buildDraft(block.lines, sourceImageIndex, page.width, page.height))
+    .filter((item): item is DraftQuestion => Boolean(item && (item.stem || item.options.some((option) => option.text) || item.pairs.some((pair) => pair.left || pair.right))))
 }
 
 export function parseOcrText(raw: string): DraftQuestion[] {

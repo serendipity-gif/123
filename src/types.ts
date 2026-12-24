@@ -109,6 +109,7 @@ export interface DraftQuestion {
   uncertainFields: string[]
   rawText: string
   sourceImageIndex: number
+  sourceRegion?: { x: number; y: number; width: number; height: number }
   note: string
 }
 
