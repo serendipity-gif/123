@@ -9,7 +9,7 @@ import {
   type IntakeStep,
   type ScanMode,
 } from '../intakeSession'
-import { recognizeImages } from '../ocr/engine'
+import { locateQuestionCrops, recognizeImages } from '../ocr/engine'
 import type { CropRect, OcrPage } from '../ocr/model'
 import { parseOcrPage } from '../ocr/parse'
 import { emptyDraft, QUESTION_TYPES, TYPE_LABEL, type DraftQuestion, type QuestionType } from '../types'
@@ -30,21 +30,6 @@ function markLowConfidence(draft: DraftQuestion): DraftQuestion {
 
 function typeLabel(draft: DraftQuestion): string {
   return draft.type === 'choice' ? (draft.multiple ? '多选题' : '单选题') : TYPE_LABEL[draft.type]
-}
-
-async function naturalSize(file: File): Promise<{ width: number; height: number }> {
-  const url = URL.createObjectURL(file)
-  try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const next = new Image()
-      next.onload = () => resolve(next)
-      next.onerror = () => reject(new Error('无法读取图片'))
-      next.src = url
-    })
-    return { width: image.naturalWidth, height: image.naturalHeight }
-  } finally {
-    URL.revokeObjectURL(url)
-  }
 }
 
 export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: QuestionIntakeProps) {
@@ -68,6 +53,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
   const [confirmUncertain, setConfirmUncertain] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [dragFileIndex, setDragFileIndex] = useState<number | null>(null)
+  const [skipped, setSkipped] = useState<boolean[]>([])
 
   const uncertainCount = useMemo(
     () => drafts.filter((item) => item.needsReview || item.uncertainFields.length > 0).length,
@@ -92,22 +78,24 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
   }, [step, scanMode, drafts, reviewIndex, crops, defaultType, manualCount, files, pages])
 
   useEffect(() => {
-    if (step !== 'confirm') return
+    if (step !== 'confirm' && step !== 'crop') return
     function onKey(event: KeyboardEvent) {
       const tag = (event.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
       if (event.key === 'ArrowLeft') {
         event.preventDefault()
-        setReviewIndex((index) => Math.max(0, index - 1))
+        if (step === 'crop') setCropIndex((index) => Math.max(0, index - 1))
+        else setReviewIndex((index) => Math.max(0, index - 1))
       }
       if (event.key === 'ArrowRight') {
         event.preventDefault()
-        setReviewIndex((index) => Math.min(Math.max(drafts.length - 1, 0), index + 1))
+        if (step === 'crop') setCropIndex((index) => Math.min(Math.max(files.length - 1, 0), index + 1))
+        else setReviewIndex((index) => Math.min(Math.max(drafts.length - 1, 0), index + 1))
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [step, drafts.length])
+  }, [step, drafts.length, files.length])
 
   function isImageFile(file: File) {
     return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
@@ -144,18 +132,65 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
     })
   }
 
-  async function runOcr(nextCrops: Array<CropRect | undefined>) {
+  async function startCropScan() {
+    setBusy(true)
+    setError('')
+    setScanMode('crop')
+    setProgress('正在自动框选题目区域…')
+    try {
+      const detected = await locateQuestionCrops(files, (info) => {
+        setProgress(`正在自动框选第 ${info.imageIndex + 1}/${info.imageCount} 张`)
+      })
+      setCrops(detected)
+      setSkipped(files.map(() => false))
+      setCropIndex(0)
+      setStep('crop')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '自动框选失败，请重试。')
+    } finally {
+      setBusy(false)
+      setProgress('')
+    }
+  }
+
+  async function runOcr(nextCrops: Array<CropRect | undefined>, skipFlags = skipped) {
+    const activeFiles = files.filter((_, index) => !skipFlags[index])
+    const activeCrops = nextCrops.filter((_, index) => !skipFlags[index])
+    if (!activeFiles.length) {
+      setError('没有需要识别的图片。跳过的图片不会生成题目。')
+      setStep('upload')
+      return
+    }
     setBusy(true)
     setError('')
     setStep('upload')
     try {
-      const recognized = await recognizeImages(files, nextCrops, (info) => {
+      const recognizedActive = await recognizeImages(activeFiles, activeCrops, (info) => {
         const pct = Math.round((info.progress || 0) * 100)
         setProgress(`正在本地处理第 ${info.imageIndex + 1}/${info.imageCount} 张（${info.status} ${pct}%）`)
       })
+      let activeCursor = 0
+      const recognized = files.map((file, index) => {
+        if (skipFlags[index]) {
+          return {
+            fileName: file.name,
+            originalUrl: URL.createObjectURL(file),
+            previewUrl: '',
+            width: 0,
+            height: 0,
+            lines: [],
+            rawText: '',
+            confidence: 0,
+            error: '已跳过',
+          }
+        }
+        const page = recognizedActive[activeCursor]
+        activeCursor += 1
+        return page
+      })
       const parsed: DraftQuestion[] = []
       recognized.forEach((page, index) => {
-        if (page.error) return
+        if (!page || page.error) return
         const items = parseOcrPage(page, index)
         if (!items.length) {
           const draft = emptyDraft()
@@ -289,7 +324,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
           <div className="home-actions compact">
             <button type="button" className="home-card primary" onClick={() => setStep(drafts.length && pages.length ? 'confirm' : 'upload')}>
               <strong>上传图片识别</strong>
-              <small>可一次选择或拖入多张图片，全图扫描或框图扫描后再逐题确认</small>
+              <small>可一次选择或拖入多张图片。框图扫描会先自动框选并确认，再识别；全图扫描会先定位题目区域</small>
             </button>
             <button type="button" className="home-card" onClick={startManualSetup}>
               <strong>手动录入</strong>
@@ -377,9 +412,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               className="btn"
               disabled={busy || !files.length}
               onClick={() => {
-                setScanMode('crop')
-                setCropIndex(0)
-                setStep('crop')
+                void startCropScan()
               }}
             >
               框图逐张扫描
@@ -410,30 +443,32 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
             file={files[cropIndex]}
             index={cropIndex}
             total={files.length}
+            crop={crops[cropIndex]}
+            skipped={skipped[cropIndex]}
             onBack={() => setStep('upload')}
-            onConfirm={(crop) => {
-              const next = [...crops]
-              next[cropIndex] = crop
-              setCrops(next)
-              if (cropIndex + 1 < files.length) setCropIndex(cropIndex + 1)
-              else void runOcr(next)
-            }}
-            onSkipAll={() => {
-              const next = files.map((_, index) => (index < cropIndex ? crops[index] : undefined))
-              setCrops(next)
-              void runOcr(next)
-            }}
-            onBatchCrop={(crop, natural) => {
-              void Promise.all(files.map((file) => naturalSize(file))).then((sizes) => {
-                const next = sizes.map((size) => ({
-                  x: (crop.x / natural.width) * size.width,
-                  y: (crop.y / natural.height) * size.height,
-                  width: (crop.width / natural.width) * size.width,
-                  height: (crop.height / natural.height) * size.height,
-                }))
-                setCrops(next)
-                void runOcr(next)
+            onChange={(crop) => {
+              setCrops((prev) => {
+                const next = [...prev]
+                next[cropIndex] = crop
+                return next
               })
+              setSkipped((prev) => {
+                const next = [...prev]
+                next[cropIndex] = false
+                return next
+              })
+            }}
+            onPrev={() => setCropIndex((index) => Math.max(0, index - 1))}
+            onNext={() => {
+              if (cropIndex + 1 < files.length) setCropIndex(cropIndex + 1)
+              else void runOcr(crops, skipped)
+            }}
+            onSkip={() => {
+              const nextSkip = [...skipped]
+              nextSkip[cropIndex] = true
+              setSkipped(nextSkip)
+              if (cropIndex + 1 < files.length) setCropIndex(cropIndex + 1)
+              else void runOcr(crops, nextSkip)
             }}
           />
         </>
@@ -445,7 +480,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
             <p className="hint">请逐题核对识别结果。可用上一题 / 下一题或左右方向键翻页，确认后一次性导入。</p>
             <p className="muted">
               第 {Math.min(reviewIndex + 1, Math.max(drafts.length, 1))} 题 / 共 {drafts.length} 题
-              {uncertainCount > 0 ? ` · ${uncertainCount} 道待确认` : ''}
+              {uncertainCount > 0 ? ` · ${uncertainCount} 道待人工确认` : ''}
             </p>
             {error && <p className="error">{error}</p>}
           </div>
@@ -470,7 +505,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               <div>
                 <p className="muted">
                   识别题型：{typeLabel(currentDraft)}
-                  {currentDraft.needsReview || currentDraft.uncertainFields.length ? ' · 待确认' : ''}
+                  {currentDraft.needsReview || currentDraft.uncertainFields.length ? ' · 待人工确认' : ''}
                 </p>
                 <QuestionEditor
                   indexLabel={`第 ${reviewIndex + 1} 题`}

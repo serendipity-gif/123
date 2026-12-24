@@ -1,4 +1,5 @@
 import { createWorker, PSM, type Worker } from 'tesseract.js'
+import { clampCrop, detectQuestionRegion } from './detect'
 import { findQuestionBand } from './filter'
 import type { CropRect, OcrLine, OcrPage } from './model'
 import { cropBlob, preprocessImage } from './preprocess'
@@ -84,6 +85,63 @@ async function ocrBlob(worker: Worker, blob: Blob): Promise<{ lines: OcrLine[]; 
   }
 }
 
+async function refineCropWithOcr(
+  worker: Worker,
+  file: File,
+  visual: CropRect,
+): Promise<CropRect> {
+  const image = await createImageBitmap(file)
+  const fullW = image.width
+  const fullH = image.height
+  const safe = clampCrop(visual, fullW, fullH)
+  image.close()
+  const cropped = await cropBlob(file, safe)
+  const located = await ocrBlob(worker, cropped)
+  const band = findQuestionBand(located.lines, located.height)
+  if (!band) return safe
+  const bitmap = await createImageBitmap(cropped)
+  const scaleY = bitmap.height / Math.max(1, located.height)
+  bitmap.close()
+  return clampCrop(
+    {
+      x: safe.x,
+      y: safe.y + Math.max(0, band.y0 * scaleY),
+      width: safe.width,
+      height: Math.max(1, (band.y1 - band.y0) * scaleY),
+    },
+    fullW,
+    fullH,
+  )
+}
+
+export async function locateQuestionCrops(
+  files: File[],
+  onProgress?: (progress: OcrProgress) => void,
+): Promise<CropRect[]> {
+  const crops: CropRect[] = []
+  let worker: Worker | null = null
+  try {
+    worker = await getWorker(onProgress, 0, files.length)
+  } catch {
+    worker = null
+  }
+  for (let i = 0; i < files.length; i += 1) {
+    onProgress?.({ status: 'detect', progress: 0, imageIndex: i, imageCount: files.length })
+    const visual = await detectQuestionRegion(files[i])
+    if (!worker) {
+      crops.push(visual)
+      continue
+    }
+    try {
+      crops.push(await refineCropWithOcr(worker, files[i], visual))
+    } catch {
+      crops.push(visual)
+    }
+    onProgress?.({ status: 'detect', progress: 1, imageIndex: i, imageCount: files.length })
+  }
+  return crops
+}
+
 export async function recognizeImages(
   files: File[],
   crops: Array<CropRect | undefined>,
@@ -113,12 +171,21 @@ export async function recognizeImages(
   for (let i = 0; i < files.length; i += 1) {
     onProgress?.({ status: 'preprocess', progress: 0, imageIndex: i, imageCount: files.length })
     try {
-      const source = crops[i] ? await cropBlob(files[i], crops[i]!) : files[i]
+      let region = crops[i]
+      if (!region) {
+        onProgress?.({ status: 'locate', progress: 0.1, imageIndex: i, imageCount: files.length })
+        const visual = await detectQuestionRegion(files[i])
+        region = await refineCropWithOcr(worker, files[i], visual)
+      }
+      const source = await cropBlob(files[i], region)
       const first = await ocrBlob(worker, source)
-      let chosen = first
+      let chosen = {
+        ...first,
+        originalUrl: URL.createObjectURL(files[i]),
+      }
 
       const band = findQuestionBand(first.lines, first.height)
-      if (band) {
+      if (band && band.y0 > first.height * 0.04) {
         onProgress?.({ status: 'recrop', progress: 0.4, imageIndex: i, imageCount: files.length })
         const image = await createImageBitmap(source)
         const scaleY = image.height / first.height
@@ -131,17 +198,17 @@ export async function recognizeImages(
         image.close()
         const cropped = await cropBlob(source, crop)
         const second = await ocrBlob(worker, cropped)
-        if (/计算公式|正确答案|您选择|[（(]/.test(second.text)) {
+        if (/计算公式|正确答案|您选择|[（(]|答案/.test(second.text)) {
           chosen = {
             ...second,
-            originalUrl: first.originalUrl,
+            originalUrl: chosen.originalUrl,
           }
         }
       }
 
       pages.push({
         fileName: files[i].name,
-        originalUrl: first.originalUrl,
+        originalUrl: chosen.originalUrl,
         previewUrl: chosen.previewUrl,
         width: chosen.width,
         height: chosen.height,

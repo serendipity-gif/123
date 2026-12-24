@@ -5,24 +5,29 @@ interface ImageCropProps {
   file: File
   index: number
   total: number
-  onConfirm: (crop?: CropRect) => void
-  onSkipAll: () => void
-  onBatchCrop?: (crop: CropRect, natural: { width: number; height: number }) => void
+  crop?: CropRect
+  skipped?: boolean
+  onChange: (crop: CropRect | undefined) => void
+  onPrev: () => void
+  onNext: () => void
+  onSkip: () => void
   onBack?: () => void
 }
 
-export function ImageCrop({ file, index, total, onConfirm, onSkipAll, onBatchCrop, onBack }: ImageCropProps) {
+type DragMode = 'draw' | 'move' | 'resize'
+
+export function ImageCrop({ file, index, total, crop, skipped, onChange, onPrev, onNext, onSkip, onBack }: ImageCropProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [url, setUrl] = useState('')
   const [natural, setNatural] = useState({ width: 1, height: 1 })
-  const [drag, setDrag] = useState<{ x: number; y: number } | null>(null)
-  const [rect, setRect] = useState<CropRect | null>(null)
+  const [drag, setDrag] = useState<{ x: number; y: number; mode: DragMode; origin?: CropRect } | null>(null)
+  const rect = crop ?? null
   const validRect = Boolean(rect && rect.width > 12 && rect.height > 12)
+  const last = index + 1 >= total
 
   useEffect(() => {
     const next = URL.createObjectURL(file)
     setUrl(next)
-    setRect(null)
     return () => URL.revokeObjectURL(next)
   }, [file])
 
@@ -40,7 +45,7 @@ export function ImageCrop({ file, index, total, onConfirm, onSkipAll, onBatchCro
       const ctx = canvas.getContext('2d')
       if (!ctx) return
       ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
-      if (rect) {
+      if (rect && !skipped) {
         ctx.strokeStyle = '#1f4e79'
         ctx.lineWidth = 2
         ctx.strokeRect(rect.x * scale, rect.y * scale, rect.width * scale, rect.height * scale)
@@ -49,7 +54,7 @@ export function ImageCrop({ file, index, total, onConfirm, onSkipAll, onBatchCro
       }
     }
     image.src = url
-  }, [url, rect])
+  }, [url, rect, skipped])
 
   function point(event: MouseEvent<HTMLCanvasElement>) {
     const canvas = canvasRef.current
@@ -63,51 +68,79 @@ export function ImageCrop({ file, index, total, onConfirm, onSkipAll, onBatchCro
     }
   }
 
+  function hitMode(p: { x: number; y: number }): DragMode {
+    if (!rect) return 'draw'
+    const edge = 18
+    const inside = p.x >= rect.x && p.x <= rect.x + rect.width && p.y >= rect.y && p.y <= rect.y + rect.height
+    const nearCorner =
+      Math.abs(p.x - (rect.x + rect.width)) <= edge && Math.abs(p.y - (rect.y + rect.height)) <= edge
+    if (nearCorner) return 'resize'
+    if (inside) return 'move'
+    return 'draw'
+  }
+
   return (
     <section className="panel">
       <h3>
-        框图逐张扫描（{index + 1}/{total}）
+        确认题目框选（{index + 1}/{total}）
       </h3>
-      <p className="hint">可拖拽框出题目，避开状态栏、广告和底部菜单。也可把当前框选批量应用到全部图片，或只框选本张。</p>
+      <p className="hint">
+        系统已自动框出题目区域，并尽量避开状态栏、广告、答题统计和底部按钮。可拖动或拉伸方框，也可重画本张。确认完全部图片后才会开始识别。
+      </p>
+      {skipped && <p className="warn-text">本张已跳过，不会识别，也不会编造题目。</p>}
       <canvas
         ref={canvasRef}
         className="crop-canvas"
         onMouseDown={(event) => {
+          if (skipped) return
           const p = point(event)
-          setDrag(p)
-          setRect({ x: p.x, y: p.y, width: 1, height: 1 })
+          const mode = hitMode(p)
+          setDrag({ x: p.x, y: p.y, mode, origin: rect ?? undefined })
+          if (mode === 'draw') onChange({ x: p.x, y: p.y, width: 1, height: 1 })
         }}
         onMouseMove={(event) => {
-          if (!drag) return
+          if (!drag || skipped) return
           const p = point(event)
-          setRect({
-            x: Math.min(drag.x, p.x),
-            y: Math.min(drag.y, p.y),
-            width: Math.abs(p.x - drag.x),
-            height: Math.abs(p.y - drag.y),
+          if (drag.mode === 'draw') {
+            onChange({
+              x: Math.min(drag.x, p.x),
+              y: Math.min(drag.y, p.y),
+              width: Math.abs(p.x - drag.x),
+              height: Math.abs(p.y - drag.y),
+            })
+            return
+          }
+          if (!drag.origin) return
+          if (drag.mode === 'move') {
+            onChange({
+              ...drag.origin,
+              x: Math.max(0, drag.origin.x + (p.x - drag.x)),
+              y: Math.max(0, drag.origin.y + (p.y - drag.y)),
+            })
+            return
+          }
+          onChange({
+            ...drag.origin,
+            width: Math.max(12, drag.origin.width + (p.x - drag.x)),
+            height: Math.max(12, drag.origin.height + (p.y - drag.y)),
           })
         }}
         onMouseUp={() => setDrag(null)}
       />
+      <footer className="quiz-nav intake-nav">
+        <button type="button" className="btn" disabled={index === 0} onClick={onPrev}>
+          上一题
+        </button>
+        <button type="button" className="btn primary" disabled={!skipped && !validRect} onClick={onNext}>
+          {last ? '确认框选并识别' : '下一题'}
+        </button>
+      </footer>
       <div className="choice-row">
-        <button type="button" className="btn primary" onClick={() => onConfirm(validRect ? rect ?? undefined : undefined)}>
-          {validRect ? '按本张框选继续' : '本张识别整图'}
+        <button type="button" className="btn" onClick={() => onChange(undefined)}>
+          重画本张
         </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={!validRect || !onBatchCrop}
-          onClick={() => {
-            if (rect && validRect) onBatchCrop?.(rect, natural)
-          }}
-        >
-          将此框选用于全部图片
-        </button>
-        <button type="button" className="btn" onClick={() => onConfirm(undefined)}>
-          跳过框选
-        </button>
-        <button type="button" className="btn ghost" onClick={onSkipAll}>
-          其余全部使用整图
+        <button type="button" className="btn" onClick={onSkip}>
+          跳过本张
         </button>
         {onBack && (
           <button type="button" className="btn ghost" onClick={onBack}>

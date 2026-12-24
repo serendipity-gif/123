@@ -192,7 +192,11 @@ interface OptionGroup {
   letter: string | null
   parts: string[]
   y0: number
+  confidence: number
+  samples: number
 }
+
+const LOW_CONFIDENCE = 55
 
 function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options: OptionGroup[] } {
   const stemLines: string[] = []
@@ -219,6 +223,8 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
         letter,
         parts: [stripIconPrefix(text).replace(/^([A-Ha-h])\s*[.、．)）:：]?\s*/, '').replace(/^\d\s*[.、．]\s*/, '')],
         y0: line.bbox.y0,
+        confidence: line.confidence,
+        samples: 1,
       }
       options.push(current)
       continue
@@ -230,6 +236,8 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
         if (embedded) current.letter = embedded[1]
       }
       current.parts.push(continuation.replace(/[”"']/g, ''))
+      current.confidence += line.confidence
+      current.samples += 1
       continue
     }
     stemLines.push(text)
@@ -237,10 +245,11 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
   return { stemLines, options }
 }
 
-function restoreLetters(groups: OptionGroup[]): { key: string; text: string }[] {
+function restoreLetters(groups: OptionGroup[]): { key: string; text: string; confidence: number }[] {
   return groups.map((group, index) => ({
     key: group.letter ?? optionLetter(index),
     text: normalizeFormula(joinPieces(group.parts)),
+    confidence: group.samples ? group.confidence / group.samples : 0,
   }))
 }
 
@@ -291,13 +300,17 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
   const explicit = detectExplicitType(cleaned.filter((line) => !isSectionHeader(line)).slice(0, 3).join('\n') || joined)
   const answers = extractAnswers(cleaned)
   const working = answers.rest.filter((line) => !isSectionHeader(line) && !/^计算机基础练习$/.test(line))
-  const optionScan = collectChoiceOptions(
-    working.map((text, index) => ({
-      text,
-      bbox: lines[index]?.bbox ?? { x0: 0, y0: index * 20, x1: 100, y1: index * 20 + 16 },
-      confidence: 80,
-    })),
-  )
+  const workingLines = working.map((text, index) => {
+    const found = lines.find((line) => line.text === text || cleanLine(line.text) === text)
+    return (
+      found ?? {
+        text,
+        bbox: { x0: 0, y0: index * 20, x1: 100, y1: index * 20 + 16 },
+        confidence: 80,
+      }
+    )
+  })
+  const optionScan = collectChoiceOptions(workingLines)
   const restored = restoreLetters(optionScan.options).filter((item) => item.text)
   const pairs = extractPairs(working)
   const hasTrueFalseChoices = working.some((line) => /^(正确|错误)$/.test(line))
@@ -306,7 +319,7 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
     working.some((line) => optionLetterOf(line) || isBrokenOptionStart(line)) ||
     (/正确答案/.test(joined) && /您选择|你选择|用户选择/.test(joined))
 
-  let type: QuestionType = 'description'
+  let type: QuestionType = 'choice'
   let certain = false
   let multiple = false
 
@@ -329,12 +342,16 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
     certain = parseBoolAnswer(answers.correct) !== null
   } else if (working.length && !looksLikeChoice && pairs.length === 0) {
     const incompleteChoice = /[A-D][\.、．]/.test(joined) || /选项/.test(joined)
+    const clearDescription = /请简述|请说明|简答|论述|描述题/.test(joined)
     if (incompleteChoice) {
       type = 'choice'
       certain = false
-    } else {
+    } else if (clearDescription) {
       type = 'description'
       certain = Boolean(answers.correct)
+    } else {
+      type = 'choice'
+      certain = false
     }
   }
 
@@ -352,9 +369,14 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
   draft.confidence = averageConfidence(lines)
   const uncertain: string[] = []
 
+  const stemConfidence = averageConfidence(lines.filter((line) => optionScan.stemLines.includes(line.text)))
+
   if (type === 'choice') {
     draft.options = restored.length
-      ? restored
+      ? restored.map((item) => ({
+          key: item.key,
+          text: item.confidence < LOW_CONFIDENCE ? '' : item.text,
+        }))
       : emptyDraft('choice').options
     const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fff]/.test(line))
     const formulaStem = stemCandidate.find((line) => /计算公式|为[:：]$/.test(line))
@@ -370,7 +392,8 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
     }
     const keys = parseChoiceKeys(answers.correct)
     draft.correctKeys = keys.filter((key) => draft.options.some((option) => option.key === key))
-    mark(uncertain, 'options', restored.length < 4 || restored.some((item) => !item.text))
+    if (stemConfidence > 0 && stemConfidence < LOW_CONFIDENCE / 100) draft.stem = ''
+    mark(uncertain, 'options', restored.length < 4 || draft.options.some((item) => !item.text))
     mark(uncertain, 'answer', draft.correctKeys.length === 0)
   } else if (type === 'truefalse') {
     draft.stem = working.filter((line) => !isTypeLabel(line) && !/^(正确|错误)$/.test(line)).join('')
@@ -390,9 +413,16 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number): DraftQuestion |
   }
 
   draft.stem = draft.stem.replace(/^\s*(?:第\s*)?\d{1,3}\s*[.、．)）题]?\s*/, '').trim()
+  if (/广告|正确率|本人作答|全站作答|开通会员|试题详解|收藏|分享/.test(draft.stem)) {
+    draft.stem = ''
+  }
+  draft.options = draft.options.map((option) =>
+    /广告|正确率|本人作答|全站作答|开通会员|试题详解/.test(option.text) ? { ...option, text: '' } : option,
+  )
   mark(uncertain, 'stem', !draft.stem)
   mark(uncertain, 'type', !certain)
   if (draft.confidence < 0.7) mark(uncertain, 'stem', true)
+  if (!certain) mark(uncertain, 'manual', true)
   draft.uncertainFields = unique(uncertain)
   draft.needsReview = draft.uncertainFields.length > 0
   return draft

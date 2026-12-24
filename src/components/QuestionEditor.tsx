@@ -46,11 +46,11 @@ export function QuestionEditor({ value, onChange, onRemove, indexLabel }: Questi
         <strong>{indexLabel ?? '题目'}</strong>
         {(value.needsReview || value.uncertainFields.length > 0) && (
           <span className="badge warn">
-            待确认{value.uncertainFields.length ? `：${value.uncertainFields.map(fieldLabel).join('、')}` : ''}
+            待人工确认{value.uncertainFields.length ? `：${value.uncertainFields.map(fieldLabel).join('、')}` : ''}
           </span>
         )}
         <button type="button" className="btn tiny" onClick={togglePending}>
-          {value.needsReview || value.uncertainFields.length ? '取消待确认' : '标记待确认'}
+          {value.needsReview || value.uncertainFields.length ? '取消待人工确认' : '标记待人工确认'}
         </button>
         {onRemove && (
           <button type="button" className="btn tiny danger" onClick={onRemove}>
