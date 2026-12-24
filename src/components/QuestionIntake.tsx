@@ -1,11 +1,18 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ImageCrop } from './ImageCrop'
 import { QuestionEditor } from './QuestionEditor'
+import {
+  clearIntakeMemory,
+  loadIntakeMemory,
+  saveIntakeMemory,
+  type IntakeStep,
+  type ScanMode,
+} from '../intakeSession'
 import { recognizeImages } from '../ocr/engine'
 import type { CropRect, OcrPage } from '../ocr/model'
 import { parseOcrPage } from '../ocr/parse'
-import { emptyDraft, TYPE_LABEL, type DraftQuestion } from '../types'
+import { emptyDraft, QUESTION_TYPES, TYPE_LABEL, type DraftQuestion, type QuestionType } from '../types'
 
 interface QuestionIntakeProps {
   title: string
@@ -21,35 +28,96 @@ function markLowConfidence(draft: DraftQuestion): DraftQuestion {
   return { ...draft, needsReview: true, uncertainFields }
 }
 
+function typeLabel(draft: DraftQuestion): string {
+  return draft.type === 'choice' ? (draft.multiple ? '多选题' : '单选题') : TYPE_LABEL[draft.type]
+}
+
+async function naturalSize(file: File): Promise<{ width: number; height: number }> {
+  const url = URL.createObjectURL(file)
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const next = new Image()
+      next.onload = () => resolve(next)
+      next.onerror = () => reject(new Error('无法读取图片'))
+      next.src = url
+    })
+    return { width: image.naturalWidth, height: image.naturalHeight }
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: QuestionIntakeProps) {
+  const restored = loadIntakeMemory()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const [files, setFiles] = useState<File[]>([])
-  const [crops, setCrops] = useState<Array<CropRect | undefined>>([])
+  const [files, setFiles] = useState<File[]>(restored?.files ?? [])
+  const [crops, setCrops] = useState<Array<CropRect | undefined>>(restored?.crops ?? [])
   const [cropIndex, setCropIndex] = useState(0)
-  const [pages, setPages] = useState<OcrPage[]>([])
-  const [drafts, setDrafts] = useState<DraftQuestion[]>([])
-  const [activeImage, setActiveImage] = useState(0)
+  const [pages, setPages] = useState<OcrPage[]>(restored?.pages ?? [])
+  const [drafts, setDrafts] = useState<DraftQuestion[]>(restored?.drafts ?? [])
+  const [reviewIndex, setReviewIndex] = useState(restored?.reviewIndex ?? 0)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState('')
   const [error, setError] = useState('')
-  const [step, setStep] = useState<'choose' | 'upload' | 'crop' | 'review'>('choose')
+  const [step, setStep] = useState<IntakeStep>(restored?.step ?? 'choose')
+  const [scanMode, setScanMode] = useState<ScanMode>(restored?.scanMode ?? 'full')
+  const [defaultType, setDefaultType] = useState<QuestionType>(restored?.defaultType ?? 'choice')
+  const [manualCount, setManualCount] = useState(restored?.manualCount ?? 1)
   const [pendingRemove, setPendingRemove] = useState<string | null>(null)
   const [confirmUncertain, setConfirmUncertain] = useState(false)
+  const [dragOver, setDragOver] = useState(false)
 
   const uncertainCount = useMemo(
     () => drafts.filter((item) => item.needsReview || item.uncertainFields.length > 0).length,
     [drafts],
   )
+  const importCount = drafts.filter((item) => item.stem.trim()).length
+  const currentDraft = drafts[reviewIndex]
+  const currentPage = currentDraft ? pages[currentDraft.sourceImageIndex] : undefined
+
+  useEffect(() => {
+    saveIntakeMemory({
+      step,
+      scanMode,
+      drafts,
+      reviewIndex,
+      crops,
+      defaultType,
+      manualCount,
+      files,
+      pages,
+    })
+  }, [step, scanMode, drafts, reviewIndex, crops, defaultType, manualCount, files, pages])
+
+  useEffect(() => {
+    if (step !== 'confirm') return
+    function onKey(event: KeyboardEvent) {
+      const tag = (event.target as HTMLElement | null)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault()
+        setReviewIndex((index) => Math.max(0, index - 1))
+      }
+      if (event.key === 'ArrowRight') {
+        event.preventDefault()
+        setReviewIndex((index) => Math.min(Math.max(drafts.length - 1, 0), index + 1))
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [step, drafts.length])
 
   function applyFiles(next: File[]) {
-    setFiles(next)
-    setCrops(next.map(() => undefined))
+    const images = next.filter((file) => file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name))
+    setFiles(images)
+    setCrops(images.map(() => undefined))
     setError('')
   }
 
   async function runOcr(nextCrops: Array<CropRect | undefined>) {
     setBusy(true)
     setError('')
+    setStep('upload')
     try {
       const recognized = await recognizeImages(files, nextCrops, (info) => {
         const pct = Math.round((info.progress || 0) * 100)
@@ -74,8 +142,8 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
       })
       setPages(recognized)
       setDrafts(parsed)
-      setActiveImage(0)
-      setStep('review')
+      setReviewIndex(0)
+      setStep(parsed.length ? 'confirm' : 'upload')
       const failed = recognized.filter((page) => page.error).length
       if (!parsed.length && failed === recognized.length) {
         setError('所选图片都未能识别。失败图片已单独标记，请对照原图手动补题。')
@@ -86,17 +154,42 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '本地识别失败，请重试或改为手动录入。')
+      setStep('upload')
     } finally {
       setBusy(false)
       setProgress('')
     }
   }
 
-  function startManual() {
-    setDrafts([emptyDraft('choice')])
+  function startManualSetup() {
     setPages([])
-    setStep('review')
     setError('')
+    setManualCount(Math.max(1, drafts.length || 1))
+    setStep('manual-setup')
+  }
+
+  function generateManualForms() {
+    const count = Math.max(1, Math.min(50, Math.round(manualCount) || 1))
+    setManualCount(count)
+    setDrafts((prev) => {
+      if (prev.length === count && !pages.length) return prev
+      const next = prev.slice(0, count)
+      while (next.length < count) next.push(emptyDraft(defaultType))
+      return next
+    })
+    setPages([])
+    setStep('manual-edit')
+  }
+
+  function moveDraft(index: number, direction: -1 | 1) {
+    const target = index + direction
+    if (target < 0 || target >= drafts.length) return
+    setDrafts((prev) => {
+      const next = [...prev]
+      const [item] = next.splice(index, 1)
+      next.splice(target, 0, item)
+      return next
+    })
   }
 
   async function confirmDrafts(force = false) {
@@ -112,6 +205,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
     setBusy(true)
     try {
       await onConfirm(usable)
+      clearIntakeMemory()
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败')
     } finally {
@@ -120,27 +214,56 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
     }
   }
 
+  function goBack() {
+    if (step === 'choose') {
+      onCancel()
+      return
+    }
+    if (step === 'upload' || step === 'manual-setup') {
+      setStep('choose')
+      return
+    }
+    if (step === 'crop') {
+      setStep('upload')
+      return
+    }
+    if (step === 'confirm') {
+      setStep(scanMode === 'crop' ? 'crop' : 'upload')
+      return
+    }
+    if (step === 'import') {
+      setStep(pages.length ? 'confirm' : 'manual-edit')
+      return
+    }
+    if (step === 'manual-edit') {
+      setStep('manual-setup')
+    }
+  }
+
   return (
-    <section className={step === 'review' ? 'wide-block' : ''}>
+    <section className={step === 'confirm' || step === 'manual-edit' || step === 'import' ? 'wide-block' : ''}>
       <header className="topbar">
-        <button type="button" className="btn ghost" onClick={onCancel}>
+        <button type="button" className="btn ghost" onClick={goBack}>
           返回
         </button>
         <h2>{title}</h2>
-        <span />
+        <button type="button" className="btn ghost" onClick={onCancel}>
+          取消
+        </button>
       </header>
 
       {step === 'choose' && (
         <section className="panel">
           <p>请选择添加方式。每次新增题目都可以上传图片本地识别，或手动录入。</p>
+          {drafts.length > 0 && <p className="muted">已暂时保存 {drafts.length} 道未导入题目，可继续编辑。</p>}
           <div className="home-actions compact">
-            <button type="button" className="home-card primary" onClick={() => setStep('upload')}>
+            <button type="button" className="home-card primary" onClick={() => setStep(drafts.length && pages.length ? 'confirm' : 'upload')}>
               <strong>上传图片识别</strong>
-              <small>可一次上传一张或多张图片，本地 OCR 后先预览再确认</small>
+              <small>可一次选择或拖入多张图片，全图扫描或框图扫描后再逐题确认</small>
             </button>
-            <button type="button" className="home-card" onClick={startManual}>
+            <button type="button" className="home-card" onClick={startManualSetup}>
               <strong>手动录入</strong>
-              <small>直接填写题型、题干、选项和正确答案</small>
+              <small>先设定题目数量，再在同一页逐题填写并一次性导入</small>
             </button>
           </div>
         </section>
@@ -148,8 +271,20 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
 
       {step === 'upload' && (
         <section className="panel">
-          <label className="field">
-            <span>上传题目图片（可多张，本地 OCR，不联网）</span>
+          <div
+            className={`drop-zone ${dragOver ? 'over' : ''}`}
+            onDragOver={(event) => {
+              event.preventDefault()
+              setDragOver(true)
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(event) => {
+              event.preventDefault()
+              setDragOver(false)
+              applyFiles(Array.from(event.dataTransfer.files ?? []))
+            }}
+          >
+            <p>将题目图片拖到这里，或选择多张图片。本地识别，不联网。</p>
             <input
               ref={fileInputRef}
               type="file"
@@ -160,7 +295,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
                 event.target.value = ''
               }}
             />
-          </label>
+          </div>
           {files.length > 0 && (
             <>
               <p className="muted">已选择 {files.length} 张图片</p>
@@ -182,9 +317,8 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               </ul>
             </>
           )}
-          <p className="hint">
-            识别前可框选题目区域。系统会预处理图片、过滤状态栏和广告，并把选项、正确答案、用户选择分开。无法确定的内容会标记为待人工确认。
-          </p>
+          <p className="hint">请选择扫描方式。识别按图片顺序进行，系统不会编造题目或答案。</p>
+          {progress && <p className="muted">{progress}</p>}
           {error && <p className="error">{error}</p>}
           <div className="choice-row">
             <button
@@ -192,17 +326,28 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               className="btn primary"
               disabled={busy || !files.length}
               onClick={() => {
+                setScanMode('full')
+                const next = files.map(() => undefined)
+                setCrops(next)
+                void runOcr(next)
+              }}
+            >
+              全图一键扫描
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy || !files.length}
+              onClick={() => {
+                setScanMode('crop')
                 setCropIndex(0)
                 setStep('crop')
               }}
             >
-              下一步：框选或识别
+              框图逐张扫描
             </button>
             <button type="button" className="btn" disabled={busy} onClick={() => fileInputRef.current?.click()}>
               重新选择
-            </button>
-            <button type="button" className="btn" onClick={() => setStep('choose')}>
-              返回选择
             </button>
           </div>
         </section>
@@ -216,6 +361,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
             file={files[cropIndex]}
             index={cropIndex}
             total={files.length}
+            onBack={() => setStep('upload')}
             onConfirm={(crop) => {
               const next = [...crops]
               next[cropIndex] = crop
@@ -224,93 +370,200 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               else void runOcr(next)
             }}
             onSkipAll={() => {
-              const next = files.map(() => undefined)
+              const next = files.map((_, index) => (index < cropIndex ? crops[index] : undefined))
               setCrops(next)
               void runOcr(next)
+            }}
+            onBatchCrop={(crop, natural) => {
+              void Promise.all(files.map((file) => naturalSize(file))).then((sizes) => {
+                const next = sizes.map((size) => ({
+                  x: (crop.x / natural.width) * size.width,
+                  y: (crop.y / natural.height) * size.height,
+                  width: (crop.width / natural.width) * size.width,
+                  height: (crop.height / natural.height) * size.height,
+                }))
+                setCrops(next)
+                void runOcr(next)
+              })
             }}
           />
         </>
       )}
 
-      {step === 'review' && (
+      {step === 'confirm' && (
         <>
-          <div className="panel">
-            <p className="hint">左侧为原图，右侧为全部识别结果。请核对题型、题干、选项和正确答案后再确认。确认后会一次性写入当前题库。</p>
-            {uncertainCount > 0 && (
-              <p className="warn-text">有 {uncertainCount} 道题待人工确认，保存前请检查。</p>
-            )}
+          <div className="panel compact-panel">
+            <p className="hint">请逐题核对识别结果。可用上一题 / 下一题或左右方向键翻页，确认后一次性导入。</p>
+            <p className="muted">
+              第 {Math.min(reviewIndex + 1, Math.max(drafts.length, 1))} 题 / 共 {drafts.length} 题
+              {uncertainCount > 0 ? ` · ${uncertainCount} 道待确认` : ''}
+            </p>
             {error && <p className="error">{error}</p>}
           </div>
 
-          <div className="ocr-review">
-            <aside className="ocr-original">
-              {pages[activeImage] ? (
-                <>
-                  <div className="choice-row">
-                    {pages.map((page, index) => (
-                      <button
-                        key={page.fileName + index}
-                        type="button"
-                        className={`btn tiny ${index === activeImage ? 'primary' : ''}`}
-                        onClick={() => setActiveImage(index)}
-                      >
-                        图 {index + 1}
-                        {page.error ? ' · 失败' : ''}
-                      </button>
-                    ))}
-                  </div>
-                  <img src={pages[activeImage].originalUrl} alt={`原图 ${activeImage + 1}`} />
-                  {pages[activeImage].error && (
-                    <p className="error">图 {activeImage + 1} 识别失败：{pages[activeImage].error}。已单独标记，不影响其他图片。</p>
-                  )}
-                  <details className="raw-ocr">
-                    <summary>识别原文</summary>
-                    <pre>{pages[activeImage].rawText || '（无识别原文）'}</pre>
-                  </details>
-                </>
-              ) : (
-                <p className="muted">手动录入，无原图。</p>
-              )}
-            </aside>
-            <div className="ocr-parsed">
-              {pages.some((page) => page.error) && (
-                <div className="panel">
-                  {pages.map((page, index) =>
-                    page.error ? (
-                      <p key={`${page.fileName}-fail-${index}`} className="error">
-                        图 {index + 1}（{page.fileName}）识别失败，已单独标记。
-                      </p>
-                    ) : null,
-                  )}
-                </div>
-              )}
-              {drafts.map((draft, index) => (
-                <div key={draft.id}>
-                  <p className="muted">
-                    {pages.length ? `图 ${draft.sourceImageIndex + 1} · ` : ''}
-                    识别题型：{draft.type === 'choice' ? (draft.multiple ? '多选题' : '单选题') : TYPE_LABEL[draft.type]}
-                    {draft.needsReview || draft.uncertainFields.length ? ' · 待确认' : ''}
-                  </p>
-                  <QuestionEditor
-                    indexLabel={`第 ${index + 1} 题`}
-                    value={draft}
-                    onChange={(next) => setDrafts((prev) => prev.map((item) => (item.id === next.id ? next : item)))}
-                    onRemove={() => setPendingRemove(draft.id)}
-                  />
-                </div>
-              ))}
+          {currentDraft ? (
+            <div className="confirm-review">
+              <aside className="ocr-original">
+                {currentPage ? (
+                  <>
+                    <p className="muted">
+                      图 {currentDraft.sourceImageIndex + 1}
+                      {crops[currentDraft.sourceImageIndex] ? ' · 框选区域' : ' · 原图'}
+                      {currentPage.error ? ' · 识别失败' : ''}
+                    </p>
+                    <img src={currentPage.originalUrl} alt={`题目原图 ${currentDraft.sourceImageIndex + 1}`} />
+                    {currentPage.error && <p className="error">这张图片识别失败，已单独标记，不影响其他题目。</p>}
+                  </>
+                ) : (
+                  <p className="muted">本题暂无原图，请直接核对识别内容。</p>
+                )}
+              </aside>
+              <div>
+                <p className="muted">
+                  识别题型：{typeLabel(currentDraft)}
+                  {currentDraft.needsReview || currentDraft.uncertainFields.length ? ' · 待确认' : ''}
+                </p>
+                <QuestionEditor
+                  indexLabel={`第 ${reviewIndex + 1} 题`}
+                  value={currentDraft}
+                  onChange={(next) => setDrafts((prev) => prev.map((item) => (item.id === next.id ? next : item)))}
+                  onRemove={() => setPendingRemove(currentDraft.id)}
+                />
+              </div>
             </div>
-          </div>
+          ) : (
+            <section className="empty">
+              <p>待确认列表为空。可返回重新识别，或取消本次添加。</p>
+            </section>
+          )}
 
-          <div className="choice-row sticky-actions">
-            <button type="button" className="btn" onClick={() => setDrafts((prev) => [...prev, emptyDraft('choice')])}>
-              再补一道手动题
+          <footer className="quiz-nav intake-nav">
+            <button type="button" className="btn" disabled={reviewIndex === 0} onClick={() => setReviewIndex((index) => index - 1)}>
+              上一题
             </button>
-            <button type="button" className="btn primary" disabled={busy} onClick={() => void confirmDrafts()}>
-              {confirmLabel}
+            <button
+              type="button"
+              className="btn"
+              disabled={reviewIndex >= drafts.length - 1}
+              onClick={() => setReviewIndex((index) => index + 1)}
+            >
+              下一题
+            </button>
+          </footer>
+          <div className="choice-row sticky-actions">
+            <button type="button" className="btn" onClick={() => setStep('upload')}>
+              返回上传
+            </button>
+            <button type="button" className="btn primary" disabled={!drafts.length} onClick={() => setStep('import')}>
+              完成核对
             </button>
           </div>
         </>
+      )}
+
+      {step === 'manual-setup' && (
+        <section className="panel">
+          <p className="hint">请逐题填写题目信息，确认后导入。</p>
+          <label className="field">
+            <span>默认题型</span>
+            <select value={defaultType} onChange={(event) => setDefaultType(event.target.value as QuestionType)}>
+              {QUESTION_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {TYPE_LABEL[type]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="count-control">
+            <span>题目数量</span>
+            <button type="button" className="btn" onClick={() => setManualCount((count) => Math.max(1, count - 1))}>
+              -
+            </button>
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={manualCount}
+              onChange={(event) => setManualCount(Math.max(1, Math.min(50, Number(event.target.value) || 1)))}
+            />
+            <button type="button" className="btn" onClick={() => setManualCount((count) => Math.min(50, count + 1))}>
+              +
+            </button>
+          </div>
+          <div className="choice-row">
+            <button type="button" className="btn primary" onClick={generateManualForms}>
+              生成录入表单
+            </button>
+          </div>
+        </section>
+      )}
+
+      {step === 'manual-edit' && (
+        <>
+          <div className="panel compact-panel">
+            <p className="hint">请逐题填写题目信息，确认后导入。</p>
+            {error && <p className="error">{error}</p>}
+          </div>
+          <div className="manual-scroll">
+            {drafts.map((draft, index) => (
+              <div key={draft.id} className="manual-item">
+                <div className="choice-row">
+                  <button type="button" className="btn tiny" disabled={index === 0} onClick={() => moveDraft(index, -1)}>
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    className="btn tiny"
+                    disabled={index === drafts.length - 1}
+                    onClick={() => moveDraft(index, 1)}
+                  >
+                    下移
+                  </button>
+                </div>
+                <QuestionEditor
+                  indexLabel={`第 ${index + 1} 题`}
+                  value={draft}
+                  onChange={(next) => setDrafts((prev) => prev.map((item) => (item.id === next.id ? next : item)))}
+                  onRemove={() => setPendingRemove(draft.id)}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="choice-row sticky-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() =>
+                setDrafts((prev) => {
+                  const next = [...prev, emptyDraft(defaultType)]
+                  setManualCount(next.length)
+                  return next
+                })
+              }
+            >
+              再加一道
+            </button>
+            <button type="button" className="btn primary" disabled={busy} onClick={() => setStep('import')}>
+              完成填写
+            </button>
+          </div>
+        </>
+      )}
+
+      {step === 'import' && (
+        <section className="panel">
+          <p>将导入 {importCount} 道题。</p>
+          {uncertainCount > 0 && <p className="warn-text">有 {uncertainCount} 道题待确认，导入前请检查。</p>}
+          {error && <p className="error">{error}</p>}
+          <div className="choice-row">
+            <button type="button" className="btn" onClick={() => setStep(pages.length ? 'confirm' : 'manual-edit')}>
+              返回继续核对
+            </button>
+            <button type="button" className="btn primary" disabled={busy} onClick={() => void confirmDrafts()}>
+              {confirmLabel === '确认导入' ? confirmLabel : '确认导入'}
+            </button>
+          </div>
+        </section>
       )}
 
       {pendingRemove && (
@@ -319,7 +572,12 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
           message="确定删除这道尚未保存的题目吗？"
           onCancel={() => setPendingRemove(null)}
           onConfirm={() => {
-            setDrafts((prev) => prev.filter((item) => item.id !== pendingRemove))
+            setDrafts((prev) => {
+              const next = prev.filter((item) => item.id !== pendingRemove)
+              setReviewIndex((index) => Math.max(0, Math.min(index, next.length - 1)))
+              setManualCount(Math.max(1, next.length || 1))
+              return next
+            })
             setPendingRemove(null)
           }}
         />
@@ -328,8 +586,8 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
       {confirmUncertain && (
         <ConfirmDialog
           title="仍有待核对内容"
-          message="部分题目仍标记为待人工确认。系统不会替你补全答案。确认这些内容已经人工检查并保存吗？"
-          confirmLabel="已核对，保存"
+          message="部分题目仍标记为待确认。系统不会替你补全答案。确认这些内容已经人工检查并导入吗？"
+          confirmLabel="已核对，导入"
           onCancel={() => setConfirmUncertain(false)}
           onConfirm={() => void confirmDrafts(true)}
         />

@@ -7,14 +7,17 @@ interface ImageCropProps {
   total: number
   onConfirm: (crop?: CropRect) => void
   onSkipAll: () => void
+  onBatchCrop?: (crop: CropRect, natural: { width: number; height: number }) => void
+  onBack?: () => void
 }
 
-export function ImageCrop({ file, index, total, onConfirm, onSkipAll }: ImageCropProps) {
+export function ImageCrop({ file, index, total, onConfirm, onSkipAll, onBatchCrop, onBack }: ImageCropProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [url, setUrl] = useState('')
   const [natural, setNatural] = useState({ width: 1, height: 1 })
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null)
   const [rect, setRect] = useState<CropRect | null>(null)
+  const validRect = Boolean(rect && rect.width > 12 && rect.height > 12)
 
   useEffect(() => {
     const next = URL.createObjectURL(file)
@@ -63,9 +66,9 @@ export function ImageCrop({ file, index, total, onConfirm, onSkipAll }: ImageCro
   return (
     <section className="panel">
       <h3>
-        框选题目区域（{index + 1}/{total}）
+        框图逐张扫描（{index + 1}/{total}）
       </h3>
-      <p className="hint">可拖拽框出题目，避开状态栏、广告和底部菜单。不框选则识别整图，系统仍会过滤手机界面文字。</p>
+      <p className="hint">可拖拽框出题目，避开状态栏、广告和底部菜单。也可把当前框选批量应用到全部图片，或只框选本张。</p>
       <canvas
         ref={canvasRef}
         className="crop-canvas"
@@ -87,15 +90,30 @@ export function ImageCrop({ file, index, total, onConfirm, onSkipAll }: ImageCro
         onMouseUp={() => setDrag(null)}
       />
       <div className="choice-row">
-        <button type="button" className="btn primary" onClick={() => onConfirm(rect && rect.width > 12 && rect.height > 12 ? rect : undefined)}>
-          {rect && rect.width > 12 ? '按框选区域识别' : '识别整图'}
+        <button type="button" className="btn primary" onClick={() => onConfirm(validRect ? rect ?? undefined : undefined)}>
+          {validRect ? '按本张框选继续' : '本张识别整图'}
+        </button>
+        <button
+          type="button"
+          className="btn"
+          disabled={!validRect || !onBatchCrop}
+          onClick={() => {
+            if (rect && validRect) onBatchCrop?.(rect, natural)
+          }}
+        >
+          将此框选用于全部图片
         </button>
         <button type="button" className="btn" onClick={() => onConfirm(undefined)}>
           跳过框选
         </button>
         <button type="button" className="btn ghost" onClick={onSkipAll}>
-          全部使用整图
+          其余全部使用整图
         </button>
+        {onBack && (
+          <button type="button" className="btn ghost" onClick={onBack}>
+            返回
+          </button>
+        )}
       </div>
     </section>
   )

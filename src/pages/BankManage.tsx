@@ -111,7 +111,7 @@ export function BankManage({ bankId, onBack }: BankManageProps) {
       <main className="page wide-page">
         <QuestionIntake
           title={questions.length ? '继续添加题目' : '新增题目'}
-          confirmLabel="确认保存到当前题库"
+          confirmLabel="确认导入"
           onCancel={() => setAdding(false)}
           onConfirm={(drafts) => saveNewDrafts(drafts)}
         />

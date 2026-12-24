@@ -12,6 +12,7 @@ import { answerCardStatus } from './quiz'
 import { TYPE_LABEL, type AnswerCardStatus, type Question } from './types'
 
 export const SEARCH_FILTER_KEY = 'offline-quiz-search-filters'
+export const SEARCH_FILTER_OPEN_KEY = 'offline-quiz-search-filters-open'
 
 export type SearchTypeFilter = 'single' | 'multiple' | 'truefalse' | 'matching' | 'description'
 export type SearchStatusFilter = 'unanswered' | 'correct' | 'wrong' | 'favorite'

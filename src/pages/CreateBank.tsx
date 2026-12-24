@@ -51,7 +51,7 @@ export function CreateBank({ onBack, onSaved }: CreateBankProps) {
       <main className="page wide-page">
         <QuestionIntake
           title={drafts.length ? '继续添加题目' : '新增题目'}
-          confirmLabel="确认加入本题库"
+          confirmLabel="确认导入"
           onCancel={() => setAdding(false)}
           onConfirm={(next) => {
             setDrafts((prev) => [...prev, ...next])

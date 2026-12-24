@@ -4,6 +4,7 @@ import {
   loadSearchFilters,
   loadSearchIndex,
   saveSearchFilters,
+  SEARCH_FILTER_OPEN_KEY,
   type SearchFilters,
   type SearchRecord,
   type SearchScope,
@@ -60,6 +61,7 @@ export function QuestionSearch({
   const [filters, setFilters] = useState<SearchFilters>(() => loadSearchFilters())
   const [records, setRecords] = useState<SearchRecord[]>([])
   const [open, setOpen] = useState(false)
+  const [filtersOpen, setFiltersOpen] = useState(() => localStorage.getItem(SEARCH_FILTER_OPEN_KEY) === '1')
   const boxRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -84,27 +86,43 @@ export function QuestionSearch({
 
   return (
     <section className="panel search-panel" ref={boxRef}>
-      <label className="field">
-        <span>搜索题目</span>
-        <input
-          value={query}
-          placeholder="输入关键词，边输入边匹配；按回车查看全部结果"
-          onChange={(event) => {
-            setQuery(event.target.value)
-            onQueryChange?.(event.target.value)
-            setOpen(true)
+      <div className="search-input-row">
+        <label className="field">
+          <span>搜索题目</span>
+          <input
+            value={query}
+            placeholder="输入关键词，边输入边匹配；按回车查看全部结果"
+            onChange={(event) => {
+              setQuery(event.target.value)
+              onQueryChange?.(event.target.value)
+              setOpen(true)
+            }}
+            onFocus={() => setOpen(true)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                setOpen(false)
+                onOpenResults(query)
+              }
+            }}
+          />
+        </label>
+        <button
+          type="button"
+          className="filter-toggle"
+          aria-expanded={filtersOpen}
+          aria-label={filtersOpen ? '收起筛选条件' : '展开筛选条件'}
+          onClick={() => {
+            const next = !filtersOpen
+            setFiltersOpen(next)
+            localStorage.setItem(SEARCH_FILTER_OPEN_KEY, next ? '1' : '0')
           }}
-          onFocus={() => setOpen(true)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') {
-              event.preventDefault()
-              setOpen(false)
-              onOpenResults(query)
-            }
-          }}
-        />
-      </label>
+        >
+          {filtersOpen ? '▲' : '▼'}
+        </button>
+      </div>
 
+      {filtersOpen && (
       <div className="search-filters">
         <fieldset>
           <legend>题库</legend>
@@ -204,6 +222,7 @@ export function QuestionSearch({
           ))}
         </fieldset>
       </div>
+      )}
 
       {!hideDropdown && open && query.trim() && (
         <ul className="search-dropdown" role="listbox">
