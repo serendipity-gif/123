@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  clearSearchHistory,
   filterSearchRecords,
   loadSearchFilters,
+  loadSearchHistory,
   loadSearchIndex,
+  rememberSearchKeyword,
   saveSearchFilters,
   SEARCH_FILTER_OPEN_KEY,
   type SearchFilters,
@@ -62,6 +65,7 @@ export function QuestionSearch({
   const [records, setRecords] = useState<SearchRecord[]>([])
   const [open, setOpen] = useState(false)
   const [filtersOpen, setFiltersOpen] = useState(() => localStorage.getItem(SEARCH_FILTER_OPEN_KEY) === '1')
+  const [history, setHistory] = useState<string[]>(() => loadSearchHistory())
   const boxRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -84,29 +88,38 @@ export function QuestionSearch({
     onFiltersChange?.()
   }
 
+  function runSearch(nextQuery: string, saveHistory: boolean) {
+    const keyword = nextQuery.trim()
+    setQuery(nextQuery)
+    onQueryChange?.(nextQuery)
+    setOpen(false)
+    if (saveHistory && keyword) setHistory(rememberSearchKeyword(keyword))
+    onOpenResults(nextQuery)
+  }
+
   return (
     <section className="panel search-panel" ref={boxRef}>
+      <label className="field search-label" htmlFor="question-search-input">
+        <span>搜索题目</span>
+      </label>
       <div className="search-input-row">
-        <label className="field">
-          <span>搜索题目</span>
-          <input
-            value={query}
-            placeholder="输入关键词，边输入边匹配；按回车查看全部结果"
-            onChange={(event) => {
-              setQuery(event.target.value)
-              onQueryChange?.(event.target.value)
-              setOpen(true)
-            }}
-            onFocus={() => setOpen(true)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                setOpen(false)
-                onOpenResults(query)
-              }
-            }}
-          />
-        </label>
+        <input
+          id="question-search-input"
+          value={query}
+          placeholder="输入关键词，边输入边匹配；按回车查看全部结果"
+          onChange={(event) => {
+            setQuery(event.target.value)
+            onQueryChange?.(event.target.value)
+            setOpen(true)
+          }}
+          onFocus={() => setOpen(true)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              runSearch(query, true)
+            }
+          }}
+        />
         <button
           type="button"
           className="filter-toggle"
@@ -123,6 +136,7 @@ export function QuestionSearch({
       </div>
 
       {filtersOpen && (
+      <div className="search-filter-layout">
       <div className="search-filters">
         <fieldset>
           <legend>题库</legend>
@@ -221,6 +235,36 @@ export function QuestionSearch({
             </label>
           ))}
         </fieldset>
+      </div>
+      <aside className="search-history">
+        <div className="search-history-head">
+          <strong>最近搜索</strong>
+          <button
+            type="button"
+            className="btn tiny ghost"
+            disabled={!history.length}
+            onClick={() => {
+              clearSearchHistory()
+              setHistory([])
+            }}
+          >
+            清空历史
+          </button>
+        </div>
+        {history.length === 0 ? (
+          <p className="muted">暂无搜索记录。按回车搜索后会保存关键词。</p>
+        ) : (
+          <ul>
+            {history.map((item) => (
+              <li key={item}>
+                <button type="button" onClick={() => runSearch(item, true)}>
+                  {item}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </aside>
       </div>
       )}
 

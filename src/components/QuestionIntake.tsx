@@ -50,6 +50,7 @@ async function naturalSize(file: File): Promise<{ width: number; height: number 
 export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: QuestionIntakeProps) {
   const restored = loadIntakeMemory()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const replacePickRef = useRef(false)
   const [files, setFiles] = useState<File[]>(restored?.files ?? [])
   const [crops, setCrops] = useState<Array<CropRect | undefined>>(restored?.crops ?? [])
   const [cropIndex, setCropIndex] = useState(0)
@@ -66,6 +67,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
   const [pendingRemove, setPendingRemove] = useState<string | null>(null)
   const [confirmUncertain, setConfirmUncertain] = useState(false)
   const [dragOver, setDragOver] = useState(false)
+  const [dragFileIndex, setDragFileIndex] = useState<number | null>(null)
 
   const uncertainCount = useMemo(
     () => drafts.filter((item) => item.needsReview || item.uncertainFields.length > 0).length,
@@ -107,11 +109,39 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
     return () => window.removeEventListener('keydown', onKey)
   }, [step, drafts.length])
 
-  function applyFiles(next: File[]) {
-    const images = next.filter((file) => file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name))
-    setFiles(images)
-    setCrops(images.map(() => undefined))
+  function isImageFile(file: File) {
+    return file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
+  }
+
+  function applyFiles(next: File[], mode: 'append' | 'replace' = 'append') {
+    const images = next.filter(isImageFile)
+    if (mode === 'append' && images.length === 0) return
+    setFiles((prev) => (mode === 'replace' ? images : [...prev, ...images]))
+    setCrops((prev) => (mode === 'replace' ? images.map(() => undefined) : [...prev, ...images.map(() => undefined)]))
     setError('')
+  }
+
+  function removeFile(index: number) {
+    setFiles((prev) => prev.filter((_, fileIndex) => fileIndex !== index))
+    setCrops((prev) => prev.filter((_, fileIndex) => fileIndex !== index))
+  }
+
+  function moveFile(from: number, to: number) {
+    if (from === to || from < 0 || to < 0) return
+    setFiles((prev) => {
+      if (to >= prev.length) return prev
+      const next = [...prev]
+      const [item] = next.splice(from, 1)
+      next.splice(to, 0, item)
+      return next
+    })
+    setCrops((prev) => {
+      if (to >= prev.length) return prev
+      const next = [...prev]
+      const [item] = next.splice(from, 1)
+      next.splice(to, 0, item)
+      return next
+    })
   }
 
   async function runOcr(nextCrops: Array<CropRect | undefined>) {
@@ -281,7 +311,7 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
             onDrop={(event) => {
               event.preventDefault()
               setDragOver(false)
-              applyFiles(Array.from(event.dataTransfer.files ?? []))
+              applyFiles(Array.from(event.dataTransfer.files ?? []), 'append')
             }}
           >
             <p>将题目图片拖到这里，或选择多张图片。本地识别，不联网。</p>
@@ -291,7 +321,8 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               accept="image/*"
               multiple
               onChange={(event) => {
-                applyFiles(Array.from(event.target.files ?? []))
+                applyFiles(Array.from(event.target.files ?? []), replacePickRef.current ? 'replace' : 'append')
+                replacePickRef.current = false
                 event.target.value = ''
               }}
             />
@@ -301,20 +332,27 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               <p className="muted">已选择 {files.length} 张图片</p>
               <ul className="file-pick-list">
                 {files.map((file, index) => (
-                  <li key={`${file.name}-${index}`}>
+                  <li
+                    key={`${file.name}-${file.size}-${file.lastModified}-${index}`}
+                    draggable
+                    onDragStart={() => setDragFileIndex(index)}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={(event) => {
+                      event.preventDefault()
+                      if (dragFileIndex !== null) moveFile(dragFileIndex, index)
+                      setDragFileIndex(null)
+                    }}
+                  >
                     <span>
                       {index + 1}. {file.name}
                     </span>
-                    <button
-                      type="button"
-                      className="btn tiny ghost"
-                      onClick={() => applyFiles(files.filter((_, fileIndex) => fileIndex !== index))}
-                    >
+                    <button type="button" className="btn tiny ghost" onClick={() => removeFile(index)}>
                       移除
                     </button>
                   </li>
                 ))}
               </ul>
+              <p className="hint">可拖动文件名调整识别顺序。再次选择或拖入图片会追加到当前列表。</p>
             </>
           )}
           <p className="hint">请选择扫描方式。识别按图片顺序进行，系统不会编造题目或答案。</p>
@@ -347,6 +385,17 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
               框图逐张扫描
             </button>
             <button type="button" className="btn" disabled={busy} onClick={() => fileInputRef.current?.click()}>
+              继续选择
+            </button>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => {
+                replacePickRef.current = true
+                fileInputRef.current?.click()
+              }}
+            >
               重新选择
             </button>
           </div>

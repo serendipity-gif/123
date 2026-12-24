@@ -13,6 +13,8 @@ import { TYPE_LABEL, type AnswerCardStatus, type Question } from './types'
 
 export const SEARCH_FILTER_KEY = 'offline-quiz-search-filters'
 export const SEARCH_FILTER_OPEN_KEY = 'offline-quiz-search-filters-open'
+export const SEARCH_HISTORY_KEY = 'offline-quiz-search-history'
+export const SEARCH_HISTORY_LIMIT = 10
 
 export type SearchTypeFilter = 'single' | 'multiple' | 'truefalse' | 'matching' | 'description'
 export type SearchStatusFilter = 'unanswered' | 'correct' | 'wrong' | 'favorite'
@@ -76,6 +78,35 @@ export function loadSearchFilters(): SearchFilters {
 
 export function saveSearchFilters(filters: SearchFilters): void {
   localStorage.setItem(SEARCH_FILTER_KEY, JSON.stringify(filters))
+}
+
+export function loadSearchHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(SEARCH_HISTORY_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, SEARCH_HISTORY_LIMIT)
+  } catch {
+    return []
+  }
+}
+
+export function saveSearchHistory(items: string[]): void {
+  localStorage.setItem(SEARCH_HISTORY_KEY, JSON.stringify(items.slice(0, SEARCH_HISTORY_LIMIT)))
+}
+
+export function rememberSearchKeyword(keyword: string): string[] {
+  const nextKeyword = keyword.trim()
+  if (!nextKeyword) return loadSearchHistory()
+  const current = loadSearchHistory().filter((item) => item !== nextKeyword)
+  const next = [nextKeyword, ...current].slice(0, SEARCH_HISTORY_LIMIT)
+  saveSearchHistory(next)
+  return next
+}
+
+export function clearSearchHistory(): void {
+  localStorage.removeItem(SEARCH_HISTORY_KEY)
 }
 
 export function questionTypeLabel(question: Question): string {
