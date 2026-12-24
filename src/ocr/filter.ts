@@ -108,7 +108,8 @@ export function filterQuestionLines(lines: OcrLine[], imageHeight: number, image
         if (imageWidth <= 0) return true
         const text = line.text.replace(/\s+/g, ' ').trim()
         const rightSide = line.bbox.x0 / imageWidth > 0.62
-        return !(rightSide && text.length <= 8 && !optionLetterOf(text) && !/[\u4e00-\u9fff]{2,}/.test(text))
+        const optionFragment = /^(?:[A-Da-d]\s*[.、．,，)）]?\s*)?[\d.+\-−√/]{1,8}$/.test(text)
+        return !(rightSide && text.length <= 8 && !optionLetterOf(text) && !optionFragment && !/[\u4e00-\u9fff]{2,}/.test(text))
       }),
   )
   return dropExamPreamble(filtered)

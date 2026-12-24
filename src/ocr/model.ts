@@ -26,6 +26,12 @@ export interface PreparedImage {
   originalUrl: string
 }
 
+export interface OcrWord {
+  text: string
+  bbox: Box
+  confidence: number
+}
+
 export interface OcrPage {
   fileName: string
   originalUrl: string
@@ -33,6 +39,7 @@ export interface OcrPage {
   width: number
   height: number
   lines: OcrLine[]
+  words?: OcrWord[]
   rawText: string
   confidence: number
   error?: string

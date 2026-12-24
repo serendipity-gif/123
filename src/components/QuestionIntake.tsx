@@ -9,9 +9,10 @@ import {
   type IntakeStep,
   type ScanMode,
 } from '../intakeSession'
-import { locateQuestionCrops, recognizeImages } from '../ocr/engine'
+import { restorePrintedBlanks } from '../ocr/blanks'
+import { locateQuestionCrops, recognizeImages, splitAndRecognizeQuestions } from '../ocr/engine'
 import type { CropRect, OcrPage } from '../ocr/model'
-import { parseOcrPage } from '../ocr/parse'
+import { locateQuestionRegions, parseOcrPage } from '../ocr/parse'
 import { emptyDraft, QUESTION_TYPES, TYPE_LABEL, type DraftQuestion, type QuestionType } from '../types'
 
 interface QuestionIntakeProps {
@@ -238,9 +239,45 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
         return page
       })
       const parsed: DraftQuestion[] = []
-      recognized.forEach((page, index) => {
-        if (!page || page.error) return
-        const items = parseOcrPage(page, index)
+      for (let index = 0; index < recognized.length; index += 1) {
+        const page = recognized[index]
+        if (!page || page.error) continue
+        const pageItems = parseOcrPage(page, index)
+        const regions = locateQuestionRegions(page)
+        let items = pageItems
+        if (regions.length >= 2) {
+          setProgress(`正在按题目区域识别第 ${index + 1}/${recognized.length} 张`)
+          const slices = await splitAndRecognizeQuestions(page, (info) => {
+            const pct = Math.round((info.progress || 0) * 100)
+            setProgress(`正在按题目区域识别第 ${info.imageIndex + 1}/${info.imageCount} 张（${pct}%）`)
+          }, index, recognized.length)
+          if (slices.length === regions.length) {
+            items = []
+            for (let cursor = 0; cursor < slices.length; cursor += 1) {
+              const cropItems = parseOcrPage(slices[cursor].page, index)
+              const cropDraft = cropItems[0]
+              const pageDraft = pageItems[cursor]
+              const cropFilled = cropDraft?.options.filter((option) => option.text).length ?? 0
+              const pageFilled = pageDraft?.options.filter((option) => option.text).length ?? 0
+              const cropGarbled = cropDraft?.options.filter((option) => /(?:^|\s)[A-D]\s*[.、．]/.test(option.text) || /[A-Za-z]{2,}\d/.test(option.text)).length ?? 0
+              const pageGarbled = pageDraft?.options.filter((option) => /(?:^|\s)[A-D]\s*[.、．]/.test(option.text) || /[A-Za-z]{2,}\d/.test(option.text)).length ?? 0
+              const chosen =
+                cropDraft && (cropFilled > pageFilled || (cropFilled === pageFilled && cropFilled >= 3 && cropGarbled <= pageGarbled))
+                  ? cropDraft
+                  : pageDraft && pageFilled >= cropFilled
+                    ? pageDraft
+                    : cropDraft || pageDraft
+              if (!chosen) continue
+              if (pageDraft && cropDraft && chosen === cropDraft && pageDraft.stem.length > cropDraft.stem.length + 8 && /[\u4e00-\u9fff]{4,}/.test(pageDraft.stem)) {
+                chosen.stem = pageDraft.stem
+              }
+              chosen.sourceRegion = slices[cursor].region
+              chosen.sourceImageIndex = index
+              if (cropDraft && chosen === cropDraft) chosen.rawText = slices[cursor].page.rawText
+              items.push(chosen)
+            }
+          }
+        }
         if (!items.length) {
           const draft = emptyDraft()
           draft.sourceImageIndex = index
@@ -248,12 +285,15 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
           draft.uncertainFields = ['stem', 'manual']
           draft.rawText = page.rawText
           parsed.push(draft)
-          return
+          continue
         }
         for (const item of items) {
+          if (item.type === 'choice' && item.stem) {
+            item.stem = await restorePrintedBlanks(item.stem, page.previewUrl, item.sourceRegion, page.width, page.height, page.words ?? [])
+          }
           parsed.push(page.confidence < 0.6 ? markLowConfidence(item) : item)
         }
-      })
+      }
       setPages(recognized)
       setDrafts(parsed)
       setReviewIndex(0)

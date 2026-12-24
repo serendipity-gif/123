@@ -103,10 +103,13 @@ function stripIconPrefix(text: string): string {
 function optionLetterOf(text: string): string | null {
   const cleaned = stripIconPrefix(text)
   const match =
-    cleaned.match(/^([A-Ha-h])\s*[.、．)）:：]/) ||
+    cleaned.match(/^([A-Ha-h])\s*[.、．,，)）:：]/) ||
     cleaned.match(/^([A-Da-d])\s*[（(]/) ||
-    cleaned.match(/^([A-D])\s+(?=[A-Za-z0-9\u4e00-\u9fff+\-−√{])/)
-  return match ? match[1].toUpperCase() : null
+    cleaned.match(/^([A-D])\s+(?=[A-Za-z0-9\u4e00-\u9fff+\-−√{])/) ||
+    cleaned.match(/^([Pp])\s*[.、．,，)）]/)
+  if (!match) return null
+  const letter = match[1].toUpperCase()
+  return letter === 'P' ? 'D' : letter
 }
 
 function isBrokenOptionStart(text: string): boolean {
@@ -143,15 +146,17 @@ function isDividerLine(text: string): boolean {
   return /^[-—_.=]{4,}$/.test(text)
 }
 
+const OPTION_MARK = /(?:^|\s)(?:[A-Da-d]|[Pp]|Cc)\s*[.、．,，)）]/
+
 function expandInlineOptions(lines: OcrLine[]): OcrLine[] {
   const next: OcrLine[] = []
   for (const line of lines) {
-    const matches = [...line.text.matchAll(/(?:^|\s)([A-Da-d])\s*[.、．)）]/g)]
+    const matches = [...line.text.matchAll(new RegExp(OPTION_MARK.source, 'g'))]
     if (matches.length < 2) {
       next.push(line)
       continue
     }
-    const parts = line.text.split(/(?=(?:^|\s)[A-Da-d]\s*[.、．)）])/).map((part) => part.trim()).filter(Boolean)
+    const parts = line.text.split(/(?=(?:^|\s)(?:[A-Da-d]|[Pp]|Cc)\s*[.、．,，)）])/).map((part) => part.trim()).filter(Boolean)
     const width = Math.max(1, line.bbox.x1 - line.bbox.x0)
     parts.forEach((part, index) => {
       next.push({
@@ -265,7 +270,7 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
     if (canStart && (!currentOpen || Boolean(letter))) {
       current = {
         letter,
-        parts: [stripIconPrefix(text).replace(/^([A-Ha-h])\s*[.、．)）:：]?\s*/, '').replace(/^\d{1,2}\s*[.、．]\s*(?=[（(A-Da-d])/, '')],
+        parts: [stripIconPrefix(text).replace(/^([A-Ha-hPp]|Cc)\s*[.、．,，)）:：]?\s*/, '').replace(/^\d{1,2}\s*[.、．]\s*(?=[（(A-Da-d])/, '')],
         y0: line.bbox.y0,
         confidence: line.confidence,
         samples: 1,
@@ -295,7 +300,11 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
 
 function normalizeOptionText(text: string): string {
   if (/[%％]|×\s*100|[（(].*[）)]/.test(text) && /[\u4e00-\u9fff]/.test(text)) return normalizeFormula(text)
-  return text.replace(/\s+/g, ' ').trim()
+  return text
+    .replace(/\s+/g, ' ')
+    .replace(/^=+(?=\d)/, '-')
+    .replace(/^上(?=\/\d)/, '1')
+    .trim()
 }
 
 function restoreLetters(groups: OptionGroup[]): { key: string; text: string; confidence: number }[] {
@@ -420,13 +429,82 @@ function splitQuestionBlocks(lines: OcrLine[]): Array<{ lines: OcrLine[]; sectio
   return blocks
 }
 
-function blockRegion(lines: OcrLine[], pageWidth: number, pageHeight: number) {
-  if (!lines.length || pageWidth <= 0 || pageHeight <= 0) return undefined
-  const x0 = 0
-  const y0 = Math.max(0, Math.min(...lines.map((line) => line.bbox.y0)) - 8)
-  const x1 = pageWidth
-  const y1 = Math.min(pageHeight, Math.max(...lines.map((line) => line.bbox.y1)) + 8)
-  return { x: x0, y: y0, width: Math.max(1, x1 - x0), height: Math.max(1, y1 - y0) }
+function contentLines(lines: OcrLine[]): OcrLine[] {
+  return lines.filter((line) => !isSectionHeader(line.text) && !isTypeLabel(line.text) && !isDividerLine(line.text))
+}
+
+function blockRegion(lines: OcrLine[], pageWidth: number, pageHeight: number, nextTop?: number) {
+  const usable = contentLines(lines)
+  if (!usable.length || pageWidth <= 0 || pageHeight <= 0) return undefined
+  const y0 = Math.max(0, Math.min(...usable.map((line) => line.bbox.y0)) - 8)
+  const contentBottom = Math.max(...usable.map((line) => line.bbox.y1))
+  const y1 = Math.min(
+    pageHeight,
+    nextTop != null ? Math.max(contentBottom + 8, nextTop - 6) : Math.max(contentBottom + 8, Math.min(pageHeight, contentBottom + pageHeight * 0.08)),
+  )
+  return { x: 0, y: y0, width: Math.max(1, pageWidth), height: Math.max(1, y1 - y0) }
+}
+
+function isDenominatorLine(text: string): boolean {
+  const cleaned = text.replace(/\s+/g, ' ').trim()
+  if (!cleaned || optionLetterOf(cleaned) || isQuestionStart(cleaned)) return false
+  const tokens = cleaned.split(' ').filter(Boolean)
+  return tokens.length >= 3 && tokens.length <= 6 && tokens.every((token) => /^[\dA-Za-z+\-−]{1,4}$/.test(token))
+}
+
+export function attachFractionDenominators(lines: OcrLine[]): OcrLine[] {
+  const next: OcrLine[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    const marks = [...line.text.matchAll(new RegExp(OPTION_MARK.source, 'g'))]
+    const following = lines[i + 1]
+    if (marks.length >= 2 && following && isDenominatorLine(following.text)) {
+      const dens = following.text.replace(/\s+/g, ' ').trim().split(' ').filter(Boolean)
+      const parts = line.text.split(/(?=(?:^|\s)(?:[A-Da-d]|[Pp]|Cc)\s*[.、．,，)）])/).map((part) => part.trim()).filter(Boolean)
+      if (parts.length >= 2 && dens.length >= parts.length) {
+        const merged = parts
+          .map((part, index) => {
+            const body = part.replace(/^(?:[A-Da-d]|[Pp]|Cc)\s*[.、．,，)）]?\s*/, '').trim()
+            const den = dens[index]
+            if (!body || !den || body.includes('/')) return part
+            return `${part.replace(body, `${body}/${den}`)}`
+          })
+          .join('    ')
+        next.push({
+          ...line,
+          text: merged,
+          bbox: {
+            ...line.bbox,
+            y1: Math.max(line.bbox.y1, following.bbox.y1),
+          },
+        })
+        i += 1
+        continue
+      }
+    }
+    next.push(line)
+  }
+  return next
+}
+
+export function locateQuestionRegions(page: OcrPage): Array<{ lines: OcrLine[]; region: { x: number; y: number; width: number; height: number } }> {
+  const filtered = attachFractionDenominators(filterQuestionLines(page.lines, page.height, page.width))
+  const blocks = splitQuestionBlocks(filtered)
+  if (blocks.length < 2) return []
+  const starts = blocks.map((block) => {
+    const usable = contentLines(block.lines)
+    return usable.length ? Math.min(...usable.map((line) => line.bbox.y0)) : 0
+  })
+  return blocks.map((block, index) => {
+    const nextTop = index + 1 < starts.length ? starts[index + 1] : page.height * 0.965
+    const region = blockRegion(block.lines, page.width, page.height, nextTop) ?? {
+      x: 0,
+      y: 0,
+      width: page.width,
+      height: page.height,
+    }
+    return { lines: block.lines, region }
+  })
 }
 
 function averageConfidence(lines: OcrLine[]): number {
@@ -533,7 +611,7 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
     draft.options = restored.length
       ? ['A', 'B', 'C', 'D'].map((key) => {
           const item = restored.find((option) => option.key === key)
-          return { key, text: item && item.confidence >= LOW_CONFIDENCE ? item.text : '' }
+          return { key, text: item?.text ?? '' }
         })
       : emptyDraft('choice').options
     const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fffA-Za-z0-9=+\-−√∑]/.test(line))
@@ -581,6 +659,7 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
   draft.stem = draft.stem
     .replace(/^[（(][^）)]{0,6}[）)]\s*/, '')
     .replace(/^\s*(?:第\s*)?\d{1,3}\s*[,，.、．)）题]?\s*/, '')
+    .replace(/^\(?[A-Za-z]{0,3}\d{1,2}\s*[.、．]\s*(?=[A-Za-z])/, '')
     .trim()
   if (/广告|正确率|本人作答|全站作答|开通会员|试题详解|收藏|分享/.test(draft.stem)) {
     draft.stem = ''
@@ -599,10 +678,20 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
 }
 
 export function parseOcrPage(page: OcrPage, sourceImageIndex = 0): DraftQuestion[] {
-  const filtered = filterQuestionLines(page.lines, page.height, page.width)
+  const filtered = attachFractionDenominators(filterQuestionLines(page.lines, page.height, page.width))
   const blocks = splitQuestionBlocks(filtered)
+  const starts = blocks.map((block) => {
+    const usable = contentLines(block.lines)
+    return usable.length ? Math.min(...usable.map((line) => line.bbox.y0)) : 0
+  })
   return blocks
-    .map((block) => buildDraft(block.lines, sourceImageIndex, page.width, page.height))
+    .map((block, index) => {
+      const draft = buildDraft(block.lines, sourceImageIndex, page.width, page.height)
+      if (!draft) return null
+      const nextTop = blocks.length >= 2 ? (index + 1 < starts.length ? starts[index + 1] : page.height * 0.965) : undefined
+      draft.sourceRegion = blockRegion(block.lines, page.width, page.height, nextTop) ?? draft.sourceRegion
+      return draft
+    })
     .filter((item): item is DraftQuestion => Boolean(item && (item.stem || item.options.some((option) => option.text) || item.pairs.some((pair) => pair.left || pair.right))))
 }
 
