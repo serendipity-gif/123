@@ -2,6 +2,7 @@ import { createWorker, PSM, type Worker } from 'tesseract.js'
 import { clampCrop, detectQuestionRegion } from './detect'
 import { findQuestionBand } from './filter'
 import type { CropRect, OcrLine, OcrPage, OcrWord } from './model'
+import { refinePrintedMath } from './math'
 import { locateQuestionRegions } from './parse'
 import { cropBlob, preprocessImage } from './preprocess'
 
@@ -13,9 +14,30 @@ export interface OcrProgress {
 }
 
 let workerPromise: Promise<Worker> | null = null
+let engWorkerPromise: Promise<Worker> | null = null
 
 function assetBase(): string {
   return import.meta.env.BASE_URL
+}
+
+async function getEngWorker() {
+  if (!engWorkerPromise) {
+    const base = assetBase()
+    engWorkerPromise = createWorker(['eng'], 1, {
+      workerPath: `${base}tesseract/worker.min.js`,
+      corePath: `${base}tesseract`,
+      langPath: `${base}tessdata`,
+      gzip: false,
+      workerBlobURL: false,
+    }).then(async (worker) => {
+      await worker.setParameters({
+        tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+        preserve_interword_spaces: '1',
+      })
+      return worker
+    })
+  }
+  return engWorkerPromise
 }
 
 async function getWorker(onProgress?: (progress: OcrProgress) => void, imageIndex = 0, imageCount = 1) {
@@ -115,18 +137,6 @@ function optionLetterWord(text: string): boolean {
   return /^(?:[A-Da-d]|[Pp]|Cc)(?:\s*[.、．,，)）])?$/.test(text.trim())
 }
 
-function looksLikeFractionOptions(_lines: OcrLine[], words: OcrWord[] = []): boolean {
-  const dens = words.filter((word) => /^[0-9]{1,2}$/.test(word.text.trim()))
-  if (dens.length < 3) return false
-  const denYs = dens.map((word) => (word.bbox.y0 + word.bbox.y1) / 2).sort((a, b) => a - b)
-  if (denYs[denYs.length - 1] - denYs[0] >= 28) return false
-  return words.some(
-    (word) =>
-      word.bbox.y1 < denYs[0] - 2 &&
-      (/^(?:[A-Da-d]|[Pp]|Cc)(?:\s*[.、．,，)）])?$/.test(word.text.trim()) || numeratorScore(word.text, word.confidence) > 0),
-  )
-}
-
 function optionBody(text: string): string {
   return text
     .replace(/^(?:[A-Da-d]|[Pp]|Cc)\s*[.、．,，)）:：]?\s*/, '')
@@ -163,291 +173,10 @@ function optionQuality(text: string): number {
   return score
 }
 
-function numeratorScore(text: string, confidence: number): number {
-  const cleaned = text.replace(/\s+/g, '')
-  if (!cleaned || /^[=+\-−<>_~.|]+$/.test(cleaned)) return -1
-  if (/^(人|了|下|二)$/.test(cleaned)) return -1
-  let score = confidence
-  if (/\d/.test(cleaned)) score += 25
-  if (/[A-Za-z]/.test(cleaned)) score += 8
-  if (cleaned.length <= 4) score += 6
-  if (/^[0-9]+[A-Za-z]?$/.test(cleaned) || /^[0-9]*[A-Za-z][0-9]*$/.test(cleaned)) score += 10
-  return score
-}
-
-function hasLeadingMinus(data: Uint8ClampedArray, width: number, height: number, box: OcrWord['bbox']): boolean {
-  const yMid = Math.round((box.y0 + box.y1) / 2)
-  const x0 = Math.max(0, Math.round(box.x0 - 28))
-  const x1 = Math.max(0, Math.round(box.x0 - 3))
-  if (x1 - x0 < 6) return false
-  for (let y = Math.max(1, yMid - 3); y <= Math.min(height - 2, yMid + 3); y += 1) {
-    let run = 0
-    let best = 0
-    for (let x = x0; x < x1; x += 1) {
-      const i = (y * width + x) * 4
-      const dark = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 150
-      run = dark ? run + 1 : 0
-      if (run > best) best = run
-    }
-    if (best >= 6 && best <= 22) return true
-  }
-  return false
-}
-
-async function assembleFractionOptions(
-  worker: Worker,
-  crop: Blob,
-  words: OcrWord[],
-  width: number,
-  height: number,
-): Promise<OcrLine[]> {
-  const image = await createImageBitmap(crop)
-  const scaleX = image.width / Math.max(1, width)
-  const scaleY = image.height / Math.max(1, height)
-  const canvas = document.createElement('canvas')
-  canvas.width = image.width
-  canvas.height = image.height
-  const ctx = canvas.getContext('2d')
-  if (!ctx) {
-    image.close()
-    return []
-  }
-  ctx.drawImage(image, 0, 0)
-  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height)
-
-  const bandTop = Math.round(height * 0.42)
-  const bandCanvas = document.createElement('canvas')
-  bandCanvas.width = canvas.width
-  bandCanvas.height = Math.max(1, canvas.height - Math.round(bandTop * scaleY))
-  const bandCtx = bandCanvas.getContext('2d')
-  if (!bandCtx) {
-    image.close()
-    return []
-  }
-  bandCtx.drawImage(canvas, 0, Math.round(bandTop * scaleY), canvas.width, bandCanvas.height, 0, 0, bandCanvas.width, bandCanvas.height)
-  const bandBlob = await new Promise<Blob>((resolve, reject) => {
-    bandCanvas.toBlob((value) => (value ? resolve(value) : reject(new Error('选项区域截图失败'))), 'image/png')
-  })
-
-  const extraWords: OcrWord[] = []
-  try {
-    await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK, preserve_interword_spaces: '1' })
-    const band = await worker.recognize(bandBlob, {}, { text: true, blocks: true })
-    for (const word of band.data.words ?? []) {
-      extraWords.push({
-        text: word.text,
-        confidence: word.confidence,
-        bbox: {
-          x0: word.bbox.x0 / scaleX,
-          y0: word.bbox.y0 / scaleY + bandTop,
-          x1: word.bbox.x1 / scaleX,
-          y1: word.bbox.y1 / scaleY + bandTop,
-        },
-      })
-    }
-    await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT, preserve_interword_spaces: '1' })
-    const sparse = await worker.recognize(bandBlob, {}, { text: true, blocks: true })
-    for (const word of sparse.data.words ?? []) {
-      extraWords.push({
-        text: word.text,
-        confidence: word.confidence,
-        bbox: {
-          x0: word.bbox.x0 / scaleX,
-          y0: word.bbox.y0 / scaleY + bandTop,
-          x1: word.bbox.x1 / scaleX,
-          y1: word.bbox.y1 / scaleY + bandTop,
-        },
-      })
-    }
-  } finally {
-    await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK, preserve_interword_spaces: '1' })
-  }
-
-  const all = [...words, ...extraWords]
-  const lower = all.filter((word) => word.bbox.y0 > height * 0.38)
-  const dens = lower.filter((word) => /^[0-9]{1,2}$/.test(word.text.trim()))
-  if (dens.length < 3) {
-    image.close()
-    return []
-  }
-  const denY = dens.map((word) => (word.bbox.y0 + word.bbox.y1) / 2).sort((a, b) => a - b)[Math.floor(dens.length / 2)]
-  const denBand = dens.filter((word) => Math.abs((word.bbox.y0 + word.bbox.y1) / 2 - denY) < height * 0.08)
-  const letters = lower
-    .filter((word) => optionLetterWord(word.text) && word.bbox.y1 < denY + 4)
-    .sort((a, b) => a.bbox.x0 - b.bbox.x0)
-  const uniqueLetters: OcrWord[] = []
-  for (const word of letters) {
-    if (!uniqueLetters.some((item) => Math.abs(item.bbox.x0 - word.bbox.x0) < width * 0.08)) uniqueLetters.push(word)
-  }
-
-  const numWords = lower.filter((word) => {
-    const mid = (word.bbox.y0 + word.bbox.y1) / 2
-    if (mid >= denY - 2) return false
-    if (optionLetterWord(word.text)) return false
-    return numeratorScore(word.text, word.confidence) > 0
-  })
-
-  const centers =
-    uniqueLetters.length >= 3
-      ? uniqueLetters.slice(0, 4).map((word) => word.bbox.x1 + 18)
-      : [...numWords].sort((a, b) => a.bbox.x0 - b.bbox.x0).map((word) => (word.bbox.x0 + word.bbox.x1) / 2)
-  const uniqueCenters: number[] = []
-  for (const center of centers) {
-    if (!uniqueCenters.some((item) => Math.abs(item - center) < width * 0.1)) uniqueCenters.push(center)
-  }
-  if (uniqueCenters.length < 3) {
-    image.close()
-    return []
-  }
-
-  const lines: OcrLine[] = []
-  for (let i = 0; i < Math.min(4, uniqueCenters.length); i += 1) {
-    const left = i === 0 ? 0 : (uniqueCenters[i - 1] + uniqueCenters[i]) / 2
-    const right = i + 1 < uniqueCenters.length ? (uniqueCenters[i] + uniqueCenters[i + 1]) / 2 : width
-    const candidates = numWords.filter((word) => {
-      const mid = (word.bbox.x0 + word.bbox.x1) / 2
-      return mid >= left && mid < right
-    })
-    const best = candidates.sort((a, b) => numeratorScore(b.text, b.confidence) - numeratorScore(a.text, a.confidence))[0]
-    const den = denBand
-      .filter((word) => {
-        const mid = (word.bbox.x0 + word.bbox.x1) / 2
-        return mid >= left && mid < right
-      })
-      .sort((a, b) => b.confidence - a.confidence)[0]
-    if (!best && !den) continue
-    const numTop = Math.max(0, (best?.bbox.y0 ?? denY - height * 0.12) - 4)
-    const numBottom = Math.max(numTop + 4, denY - 4)
-    const reread = await rereadCanvasRegion(
-      worker,
-      canvas,
-      Math.round(left * scaleX),
-      Math.round(numTop * scaleY),
-      Math.round((right - left) * scaleX),
-      Math.round((numBottom - numTop) * scaleY),
-      '0123456789iIl-+−=√vV',
-    )
-    let numerator = (best?.text || reread).replace(/\s+/g, '')
-    if (reread && (numeratorScore(reread, 80) > numeratorScore(numerator, best?.confidence ?? 0) || /^(上|人|了|=+)$/.test(numerator))) {
-      numerator = reread.replace(/\s+/g, '')
-    }
-    numerator = numerator.replace(/^=+/, '-').replace(/l/g, '1')
-    numerator = restoreRadicalNumerator(
-      numerator,
-      hasRadicalInk(pixels.data, canvas.width, canvas.height, {
-        x0: left * scaleX,
-        y0: numTop * scaleY,
-        x1: right * scaleX,
-        y1: numBottom * scaleY,
-      }),
-    )
-    if (!numerator) continue
-    const scaledBox = {
-      x0: (best?.bbox.x0 ?? left + 12) * scaleX,
-      y0: (best?.bbox.y0 ?? numTop) * scaleY,
-      x1: (best?.bbox.x1 ?? left + 28) * scaleX,
-      y1: (best?.bbox.y1 ?? numBottom) * scaleY,
-    }
-    const minus = hasLeadingMinus(pixels.data, canvas.width, canvas.height, scaledBox)
-    const body = `${minus ? '-' : ''}${numerator}${den ? `/${den.text.trim()}` : ''}`
-    lines.push({
-      text: `${String.fromCharCode(65 + i)}. ${body}`,
-      bbox: { x0: left, y0: best.bbox.y0, x1: right, y1: den?.bbox.y1 ?? best.bbox.y1 },
-      confidence: best.confidence,
-    })
-  }
-  image.close()
-  return lines
-}
-
-async function rereadCanvasRegion(
-  worker: Worker,
-  canvas: HTMLCanvasElement,
-  x: number,
-  y: number,
-  width: number,
-  height: number,
-  whitelist = '',
-): Promise<string> {
-  const sx = Math.max(0, Math.round(x))
-  const sy = Math.max(0, Math.round(y))
-  const sw = Math.max(1, Math.min(canvas.width - sx, Math.round(width)))
-  const sh = Math.max(1, Math.min(canvas.height - sy, Math.round(height)))
-  const zoom = 3
-  const pad = 10
-  const out = document.createElement('canvas')
-  out.width = sw * zoom + pad * 2
-  out.height = sh * zoom + pad * 2
-  const ctx = out.getContext('2d')
-  if (!ctx) return ''
-  ctx.fillStyle = '#fff'
-  ctx.fillRect(0, 0, out.width, out.height)
-  ctx.imageSmoothingEnabled = false
-  ctx.drawImage(canvas, sx, sy, sw, sh, pad, pad, sw * zoom, sh * zoom)
-  try {
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_LINE,
-      preserve_interword_spaces: '1',
-      tessedit_char_whitelist: whitelist,
-    })
-    const result = await worker.recognize(await canvasToPng(out), {}, { text: true, blocks: true })
-    return cleanOptionOcr(result.data.text || '').replace(/^(?:[A-Da-d]|[Pp]|Cc)\s*[.、．,，)）]?\s*/, '')
-  } finally {
-    await worker.setParameters({
-      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
-      preserve_interword_spaces: '1',
-      tessedit_char_whitelist: '',
-    })
-  }
-}
-
 function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob((value) => (value ? resolve(value) : reject(new Error('选项区域截图失败'))), 'image/png')
   })
-}
-
-function hasRadicalInk(
-  data: Uint8ClampedArray,
-  width: number,
-  height: number,
-  box: { x0: number; y0: number; x1: number; y1: number },
-): boolean {
-  const x0 = Math.max(0, Math.round(box.x0))
-  const x1 = Math.min(width - 1, Math.round(box.x1))
-  const y0 = Math.max(0, Math.round(box.y0))
-  const y1 = Math.min(height - 1, Math.round(box.y1))
-  if (x1 - x0 < 8 || y1 - y0 < 8) return false
-  const midX = x0 + Math.round((x1 - x0) * 0.42)
-  let leftInk = 0
-  let leftCount = 0
-  let rise = 0
-  for (let y = y0; y <= y1; y += 1) {
-    for (let x = x0; x <= midX; x += 1) {
-      leftCount += 1
-      const i = (y * width + x) * 4
-      if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 150) leftInk += 1
-    }
-  }
-  for (let x = x0; x <= midX; x += 1) {
-    let dark = 0
-    for (let y = y0; y <= y1; y += 1) {
-      const i = (y * width + x) * 4
-      if (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2] < 150) dark += 1
-    }
-    if (dark >= Math.max(3, (y1 - y0) * 0.28)) rise += 1
-  }
-  return leftCount > 0 && leftInk / leftCount > 0.08 && rise >= 3
-}
-
-function restoreRadicalNumerator(text: string, radical: boolean): string {
-  const compact = text.replace(/\s+/g, '')
-  if (!compact) return text
-  if (/2[vV√]5/.test(compact) || compact === '2√5') return '2√5'
-  if (/^[vV√s]{1,2}5$/.test(compact) || compact === 'vs' || compact === 'v5' || compact === '√5') return '√5'
-  if (radical && compact === '5') return '√5'
-  if (radical && compact === '25') return '2√5'
-  return compact.replace(/[vV](?=5)/g, '√')
 }
 
 function cleanOptionOcr(text: string): string {
@@ -657,22 +386,24 @@ export async function splitAndRecognizeQuestions(
     const cropped = await cropBlob(preview, region)
     const recognized = await ocrBlob(worker, cropped)
     let lines = recognized.lines
-    const fractionLike =
-      looksLikeFractionOptions(lines, recognized.words) ||
-      lines.some((line) => /(?:[上下人了=]\s*\/\s*\d|\d\s*\/\s*\d)/.test(line.text))
-    if (fractionLike) {
-      const refined = await assembleFractionOptions(worker, recognized.blob, recognized.words, recognized.width, recognized.height)
-      if (refined.filter((line) => optionBody(line.text)).length >= 3) lines = mergeOptionLines(lines, refined)
+    const math = await refinePrintedMath(
+      { chi: worker, eng: await getEngWorker() },
+      cropped,
+      lines,
+      recognized.words,
+      recognized.width,
+      recognized.height,
+    )
+    if (math.used) {
+      lines = math.lines
     } else {
       const columns = await recognizeOptionColumns(worker, recognized.blob, recognized.words, lines, recognized.width, recognized.height)
       const columnBodies = columns.map((line) => optionBody(line.text))
       const columnsWeak = columnBodies.filter((text) => text && !optionLooksGarbled(text)).length < 3
       if (!columnsWeak && columns.filter((line) => optionBody(line.text)).length >= 3) {
         lines = mergeOptionLines(lines, columns)
-      } else {
-        const refined = await assembleFractionOptions(worker, recognized.blob, recognized.words, recognized.width, recognized.height)
-        if (refined.filter((line) => optionBody(line.text)).length >= 3) lines = mergeOptionLines(lines, refined)
-        else if (columns.filter((line) => optionBody(line.text)).length >= 3) lines = mergeOptionLines(lines, columns)
+      } else if (columns.filter((line) => optionBody(line.text)).length >= 3) {
+        lines = mergeOptionLines(lines, columns)
       }
     }
     slices.push({
@@ -851,8 +582,14 @@ export async function recognizeImages(
 }
 
 export async function terminateOcr(): Promise<void> {
-  if (!workerPromise) return
-  const worker = await workerPromise
-  await worker.terminate()
-  workerPromise = null
+  if (workerPromise) {
+    const worker = await workerPromise
+    await worker.terminate()
+    workerPromise = null
+  }
+  if (engWorkerPromise) {
+    const worker = await engWorkerPromise
+    await worker.terminate()
+    engWorkerPromise = null
+  }
 }

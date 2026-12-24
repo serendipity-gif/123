@@ -268,7 +268,20 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
                     ? pageDraft
                     : cropDraft || pageDraft
               if (!chosen) continue
-              if (pageDraft && cropDraft && chosen === cropDraft && pageDraft.stem.length > cropDraft.stem.length + 8 && /[\u4e00-\u9fff]{4,}/.test(pageDraft.stem)) {
+              const cropKeepsMath = Boolean(
+                cropDraft &&
+                  /[/√{}]/.test(cropDraft.stem) &&
+                  pageDraft &&
+                  !/[/√{}]/.test(pageDraft.stem),
+              )
+              if (
+                pageDraft &&
+                cropDraft &&
+                chosen === cropDraft &&
+                !cropKeepsMath &&
+                pageDraft.stem.length > cropDraft.stem.length + 8 &&
+                /[\u4e00-\u9fff]{4,}/.test(pageDraft.stem)
+              ) {
                 chosen.stem = pageDraft.stem
               }
               chosen.sourceRegion = slices[cursor].region

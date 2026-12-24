@@ -300,11 +300,22 @@ function collectChoiceOptions(lines: OcrLine[]): { stemLines: string[]; options:
 
 function normalizeOptionText(text: string): string {
   if (/[%％]|×\s*100|[（(].*[）)]/.test(text) && /[\u4e00-\u9fff]/.test(text)) return normalizeFormula(text)
-  return text
-    .replace(/\s+/g, ' ')
-    .replace(/^=+(?=\d)/, '-')
-    .replace(/^上(?=\/\d)/, '1')
-    .trim()
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function optionTextUncertain(text: string, confidence: number): boolean {
+  const body = text.replace(/\s+/g, '')
+  if (!body) return true
+  if (confidence > 0 && confidence < 55) return true
+  const open = (body.match(/\{/g) || []).length
+  const close = (body.match(/\}/g) || []).length
+  if (open !== close) return true
+  if (/^[=+\-−_~.|]+$/.test(body)) return true
+  if (/[上下人了]/.test(body) && body.length <= 8) return true
+  if (/[vV]\d/.test(body) && !/√/.test(body)) return true
+  if (/\d\+\d/.test(body) && !/i/.test(body) && /\//.test(body)) return true
+  if (/[Il|]/.test(body) && /\d/.test(body) && /[\/√]/.test(body)) return true
+  return false
 }
 
 function restoreLetters(groups: OptionGroup[]): { key: string; text: string; confidence: number }[] {
@@ -628,8 +639,14 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
     }
     const keys = parseChoiceKeys(answers.correct)
     draft.correctKeys = keys.filter((key) => draft.options.some((option) => option.key === key))
-    if (stemConfidence > 0 && stemConfidence < LOW_CONFIDENCE / 100) draft.stem = ''
-    mark(uncertain, 'options', restored.length < 4 || draft.options.some((item) => !item.text))
+    if (stemConfidence > 0 && stemConfidence < LOW_CONFIDENCE / 100 && !/[/√iI{}]/.test(draft.stem)) draft.stem = ''
+    mark(
+      uncertain,
+      'options',
+      restored.length < 4 ||
+        draft.options.some((item) => !item.text) ||
+        restored.some((item) => optionTextUncertain(item.text, item.confidence)),
+    )
     mark(uncertain, 'answer', draft.correctKeys.length === 0)
   } else if (type === 'truefalse') {
     draft.stem = working
@@ -667,7 +684,15 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
   draft.options = draft.options.map((option) =>
     /广告|正确率|本人作答|全站作答|开通会员|试题详解/.test(option.text) ? { ...option, text: '' } : option,
   )
-  mark(uncertain, 'stem', !draft.stem)
+  mark(
+    uncertain,
+    'stem',
+    !draft.stem ||
+      /==/.test(draft.stem) ||
+      /\/\(?-?\d{2,}[+＋]/.test(draft.stem) ||
+      /[+＋][iI1]\d/.test(draft.stem) ||
+      (/\/[^/\s]+/.test(draft.stem) && /复数|虚部|共轭/.test(draft.stem) && !/i/.test(draft.stem)),
+  )
   mark(uncertain, 'type', !certain)
   if (draft.confidence < 0.7) mark(uncertain, 'stem', true)
   if (!certain) mark(uncertain, 'manual', true)
