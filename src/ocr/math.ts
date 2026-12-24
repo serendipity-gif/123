@@ -1,5 +1,6 @@
 import { PSM, type Worker } from 'tesseract.js'
 import type { OcrLine, OcrWord } from './model'
+import { refineStemMath } from './stemMath'
 
 interface MathWorkers {
   chi: Worker
@@ -925,6 +926,18 @@ export async function refinePrintedMath(
   const canvas = await blobToCanvas(crop)
   const scaleX = canvas.width / Math.max(1, width)
   const scaleY = canvas.height / Math.max(1, height)
+  await workers.chi.setParameters({
+    tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+    preserve_interword_spaces: '1',
+    tessedit_char_whitelist: '',
+    user_defined_dpi: '70',
+  })
+  await workers.eng.setParameters({
+    tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+    preserve_interword_spaces: '1',
+    tessedit_char_whitelist: '',
+    user_defined_dpi: '70',
+  })
   const mathLike = looksLikePrintedMath(lines, words, canvas)
   if (!mathLike) return { lines, used: false }
 
@@ -1096,7 +1109,8 @@ export async function refinePrintedMath(
 
   const stemBottom = Math.max(band.top, Math.min(...letters.map((word) => word.bbox.y0)) - 6)
   const stemLines = await refineStemFractions(workers, canvas, kept, stemBottom, scaleY)
-  return { lines: [...stemLines, ...optionLines], used: true }
+  const mathStem = await refineStemMath(workers, canvas, stemLines, band.top, scaleY)
+  return { lines: [...mathStem, ...optionLines], used: true }
 }
 
 async function refineStemFractions(

@@ -109,6 +109,8 @@ async function ocrBlob(worker: Worker, blob: Blob): Promise<{
   await worker.setParameters({
     tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
     preserve_interword_spaces: '1',
+    tessedit_char_whitelist: '',
+    user_defined_dpi: '70',
   })
   const result = await worker.recognize(prepared.blob, {}, { text: true, blocks: true })
   return {
@@ -384,6 +386,12 @@ export async function splitAndRecognizeQuestions(
     onProgress?.({ status: 'split', progress: (i + 0.2) / located.length, imageIndex, imageCount })
     const region = located[i].region
     const cropped = await cropBlob(preview, region)
+    await worker.setParameters({
+      tessedit_pageseg_mode: PSM.SINGLE_BLOCK,
+      preserve_interword_spaces: '1',
+      tessedit_char_whitelist: '',
+      user_defined_dpi: '70',
+    })
     const recognized = await ocrBlob(worker, cropped)
     let lines = recognized.lines
     const math = await refinePrintedMath(

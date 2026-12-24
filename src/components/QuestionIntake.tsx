@@ -255,7 +255,16 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
             items = []
             for (let cursor = 0; cursor < slices.length; cursor += 1) {
               const cropItems = parseOcrPage(slices[cursor].page, index)
-              const cropDraft = cropItems[0]
+              const cropDraft = cropItems.length <= 1
+                ? cropItems[0]
+                : {
+                    ...cropItems[0],
+                    stem: cropItems.map((item) => item.stem).filter(Boolean).join(''),
+                    options: ['A', 'B', 'C', 'D'].map((key) => {
+                      const hit = cropItems.flatMap((item) => item.options).find((option) => option.key === key && option.text)
+                      return hit ?? { key, text: '' }
+                    }),
+                  }
               const pageDraft = pageItems[cursor]
               const cropFilled = cropDraft?.options.filter((option) => option.text).length ?? 0
               const pageFilled = pageDraft?.options.filter((option) => option.text).length ?? 0
@@ -268,11 +277,11 @@ export function QuestionIntake({ title, confirmLabel, onCancel, onConfirm }: Que
                     ? pageDraft
                     : cropDraft || pageDraft
               if (!chosen) continue
+              const mathMarks = /[/√{}∩≤≥∈⊥|^_∑∠ŷ]/
               const cropKeepsMath = Boolean(
                 cropDraft &&
-                  /[/√{}]/.test(cropDraft.stem) &&
-                  pageDraft &&
-                  !/[/√{}]/.test(pageDraft.stem),
+                  cropFilled >= 3 &&
+                  (mathMarks.test(cropDraft.stem) || /[\u4e00-\u9fff]{6,}/.test(cropDraft.stem)),
               )
               if (
                 pageDraft &&

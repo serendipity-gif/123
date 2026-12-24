@@ -59,7 +59,7 @@ function optionLetterOf(text: string): string | null {
 function isQuestionStartLike(text: string): boolean {
   const cleaned = text.replace(/\s+/g, ' ').trim()
   return (
-    /^(?:第\s*)?\d{1,3}\s*[,，.、．)）题]/.test(cleaned) ||
+    /^(?:第\s*)?\d{1,3}\s*[,，.、．)）题](?!\d)/.test(cleaned) ||
     /^[（(]\s*\d{1,3}\s*[）)]/.test(cleaned) ||
     /^[（(][^）)]{0,6}[）)]\s*\d{1,3}\s*[.、．]?/.test(cleaned) ||
     /^\d{1,2}\s+[A-Za-z\u4e00-\u9fff]/.test(cleaned)

@@ -135,7 +135,7 @@ function looksLikeOptionBody(text: string): boolean {
 
 function isQuestionStart(text: string): boolean {
   return (
-    /^(?:第\s*)?\d{1,3}\s*[,，.、．)）题]/.test(text) ||
+    /^(?:第\s*)?\d{1,3}\s*[,，.、．)）题](?!\d)/.test(text) ||
     /^[（(]\s*\d{1,3}\s*[）)]/.test(text) ||
     /^[（(][^）)]{0,6}[）)]\s*\d{1,3}\s*[.、．]?/.test(text) ||
     /^\d{1,2}\s+[A-Za-z\u4e00-\u9fff]/.test(text)
@@ -625,13 +625,14 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
           return { key, text: item?.text ?? '' }
         })
       : emptyDraft('choice').options
-    const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fffA-Za-z0-9=+\-−√∑]/.test(line))
+    const stemCandidate = optionScan.stemLines.filter((line) => !isTypeLabel(line) && /[\u4e00-\u9fffA-Za-z0-9=+\-−√∑∩≤≥∈⊥{}|^_]/.test(line))
     const formulaStem = stemCandidate.find((line) => /计算公式|为[:：]$/.test(line))
     draft.stem = (formulaStem ? [formulaStem] : stemCandidate)
       .join('')
       .replace(/^题干\s*[:：]?\s*/, '')
       .replace(/^mF\s*/, '')
       .replace(/^[A-Za-z0-9|<>]+\s+(?=[\u4e00-\u9fff])/, '')
+      .replace(/^[A-Za-z]+(?=[\u4e00-\u9fff])/, '')
       .replace(/为[:：;；]$/, '为：')
       .trim()
     if (!draft.stem) {
@@ -639,7 +640,7 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
     }
     const keys = parseChoiceKeys(answers.correct)
     draft.correctKeys = keys.filter((key) => draft.options.some((option) => option.key === key))
-    if (stemConfidence > 0 && stemConfidence < LOW_CONFIDENCE / 100 && !/[/√iI{}]/.test(draft.stem)) draft.stem = ''
+    if (stemConfidence > 0 && stemConfidence < LOW_CONFIDENCE / 100 && !/[/√iI{}∩|^_]/.test(draft.stem)) draft.stem = ''
     mark(
       uncertain,
       'options',
@@ -677,6 +678,7 @@ function buildDraft(lines: OcrLine[], sourceImageIndex: number, pageWidth = 0, p
     .replace(/^[（(][^）)]{0,6}[）)]\s*/, '')
     .replace(/^\s*(?:第\s*)?\d{1,3}\s*[,，.、．)）题]?\s*/, '')
     .replace(/^\(?[A-Za-z]{0,3}\d{1,2}\s*[.、．]\s*(?=[A-Za-z])/, '')
+    .replace(/^[A-Za-z]+(?=[\u4e00-\u9fff])/, '')
     .trim()
   if (/广告|正确率|本人作答|全站作答|开通会员|试题详解|收藏|分享/.test(draft.stem)) {
     draft.stem = ''
