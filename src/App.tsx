@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { loadAiConfig, startNetworkWatch } from './ai'
 import { listBanks } from './db'
 import { BankList } from './pages/BankList'
 import { BankManage } from './pages/BankManage'
@@ -9,6 +10,7 @@ import { Home } from './pages/Home'
 import { ModeSelect } from './pages/ModeSelect'
 import { Quiz } from './pages/Quiz'
 import { SearchResults } from './pages/SearchResults'
+import { Settings } from './pages/Settings'
 import { WrongBookList } from './pages/WrongBookList'
 import type { SearchRecord } from './search'
 import type { QuizMode, QuizSource } from './types'
@@ -16,6 +18,7 @@ import './App.css'
 
 type View =
   | { name: 'home' }
+  | { name: 'settings' }
   | { name: 'banks' }
   | { name: 'search'; query: string }
   | { name: 'create' }
@@ -42,6 +45,11 @@ export default function App() {
   const [bankCount, setBankCount] = useState(0)
 
   useEffect(() => {
+    startNetworkWatch()
+    void loadAiConfig()
+  }, [])
+
+  useEffect(() => {
     void listBanks().then((banks) => setBankCount(banks.length))
   }, [view])
 
@@ -53,8 +61,13 @@ export default function App() {
         onCreate={() => setView({ name: 'create' })}
         onWrongBook={() => setView({ name: 'wrong-banks' })}
         onFavorites={() => setView({ name: 'favorite-banks' })}
+        onSettings={() => setView({ name: 'settings' })}
       />
     )
+  }
+
+  if (view.name === 'settings') {
+    return <Settings onBack={() => setView({ name: 'home' })} />
   }
 
   if (view.name === 'banks') {

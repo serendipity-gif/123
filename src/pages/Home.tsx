@@ -4,9 +4,10 @@ interface HomeProps {
   onCreate: () => void
   onWrongBook: () => void
   onFavorites: () => void
+  onSettings: () => void
 }
 
-export function Home({ bankCount, onStart, onCreate, onWrongBook, onFavorites }: HomeProps) {
+export function Home({ bankCount, onStart, onCreate, onWrongBook, onFavorites, onSettings }: HomeProps) {
   return (
     <main className="page home-page">
       <header className="hero-block">
@@ -30,6 +31,10 @@ export function Home({ bankCount, onStart, onCreate, onWrongBook, onFavorites }:
         <button type="button" className="home-card" onClick={onFavorites}>
           <strong>收藏题目</strong>
           <small>按题库查看已收藏的题目，可顺序或乱序练习</small>
+        </button>
+        <button type="button" className="home-card" onClick={onSettings}>
+          <strong>设置</strong>
+          <small>可选配置 AI 解析。关闭后不影响离线刷题</small>
         </button>
       </div>
     </main>
