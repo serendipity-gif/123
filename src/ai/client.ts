@@ -52,11 +52,13 @@ async function requestOnce(question: Question): Promise<string> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), Math.max(1, config.timeoutSeconds) * 1000)
   try {
-    const response = await fetch(chatCompletionsUrl(config.baseUrl), {
+    const response = await fetch('/api/ai/chat', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${config.apiKey}`,
+        'X-AI-Target-Url': chatCompletionsUrl(config.baseUrl),
+        'X-AI-Timeout-Ms': String(Math.max(1, config.timeoutSeconds) * 1000),
       },
       body: JSON.stringify({
         model: config.model,
@@ -71,6 +73,7 @@ async function requestOnce(question: Question): Promise<string> {
       }),
       signal: controller.signal,
     })
+    if (response.status === 504) throw new AiError('timeout')
     if (!response.ok) throw aiErrorFromHttpStatus(response.status)
     const payload = (await response.json()) as unknown
     const text = extractContent(payload)
