@@ -1,5 +1,13 @@
 export { getAiEntryState, canUseAiAnalysis, type AiEntryState } from './availability'
 export {
+  chatCompletionsUrl,
+  peekCachedAnalysis,
+  rememberAnalysis,
+  requestQuestionAnalysis,
+  type AnalysisResult,
+} from './client'
+export { buildAnalysisPrompt, questionNeedsAnalysisFallback } from './prompt'
+export {
   clearAiConfig,
   ensureAiConfig,
   loadAiConfig,

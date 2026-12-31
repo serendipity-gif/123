@@ -103,7 +103,7 @@ export function Settings({ onBack }: SettingsProps) {
 
       <section className="panel settings-panel">
         <h3>AI 解析</h3>
-        <p className="muted">可选功能。关闭或未填写密钥时，题库、识别、答题、错题本、收藏、注释和搜索仍可照常使用。</p>
+        <p className="muted">可选功能。关闭、未填写密钥或当前无网络时，答题页不显示解析按钮。题库、识别、答题、错题本、收藏、注释和搜索仍可照常使用。</p>
 
         <label className="switch-row">
           <input

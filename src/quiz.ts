@@ -177,7 +177,7 @@ export function countChars(text: string): number {
   return [...text].length
 }
 
-export function clampNote(text: string): string {
+export function clampNote(text: string, max = 100): string {
   const chars = [...text]
-  return chars.length > 100 ? chars.slice(0, 100).join('') : text
+  return chars.length > max ? chars.slice(0, max).join('') : text
 }

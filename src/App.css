@@ -534,6 +534,46 @@ textarea {
   margin-top: 18px;
 }
 
+.ai-analysis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 16px 0 4px;
+}
+
+.ai-analysis .notice {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.ai-result-card {
+  flex-basis: 100%;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: #f8f5ef;
+}
+
+.ai-result-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.ai-result-head h4 {
+  margin: 0;
+}
+
+.ai-result-text {
+  margin: 10px 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  font: inherit;
+}
+
 .match-list {
   display: flex;
   flex-direction: column;

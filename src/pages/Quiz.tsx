@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { AiAnalysis } from '../components/AiAnalysis'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { NumberGrid } from '../components/NumberGrid'
 import { QuizSummary } from './QuizSummary'
@@ -254,8 +255,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', practiceQuestionId
     setFavorited(true)
   }
 
-  function onNoteChange(value: string) {
-    const next = clampNote(value)
+  function persistNote(next: string) {
     setNote(next)
     setNoteStatus('保存中…')
     if (saveTimer.current) window.clearTimeout(saveTimer.current)
@@ -268,6 +268,16 @@ export function Quiz({ bankId, mode, resume, source = 'bank', practiceQuestionId
         updatedAt: Date.now(),
       }).then(() => setNoteStatus(next.trim() ? '已自动保存' : '注释已清空'))
     }, 350)
+  }
+
+  function onNoteChange(value: string) {
+    const limit = countChars(note) > 100 ? 4000 : 100
+    persistNote(clampNote(value, limit))
+  }
+
+  function saveAnalysisNote(text: string) {
+    persistNote(clampNote(text, 4000))
+    setNoteStatus('已保存解析')
   }
 
   if (!session || !bank) {
@@ -301,6 +311,7 @@ export function Quiz({ bankId, mode, resume, source = 'bank', practiceQuestionId
     )
   }
 
+  const noteLimit = countChars(note) > 100 ? 4000 : 100
   const total = session.questionIds.length
   const index = session.currentIndex
   const lastQuestion = index === total - 1
@@ -502,9 +513,11 @@ export function Quiz({ bankId, mode, resume, source = 'bank', practiceQuestionId
           </div>
         )}
 
+        <AiAnalysis question={question} note={note} onSaveNote={saveAnalysisNote} />
+
         <label className="field note-field">
           <span>
-            本题注释 <small>{countChars(note)}/100</small> <small>{noteStatus}</small>
+            本题注释 <small>{countChars(note)}/{noteLimit}</small> <small>{noteStatus}</small>
           </span>
           <textarea
             rows={3}
